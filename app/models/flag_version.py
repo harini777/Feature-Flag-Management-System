@@ -29,7 +29,7 @@ class FlagVersion(Base):
     snapshot = Column(JSON)
 
     changed_by = Column(
-        String(100),
+        String(254),
         nullable=False
     )
 

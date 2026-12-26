@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import api from "../api";
+import api, { apiErrorMessage } from "../api";
 import "./auth.css";
 
 function Register() {
@@ -9,6 +9,7 @@ function Register() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [registrationKey, setRegistrationKey] = useState("");
 
   const [showPassword, setShowPassword] = useState(false);
 
@@ -26,16 +27,15 @@ function Register() {
         name,
         email,
         password,
+      }, {
+        headers: { "X-Registration-Key": registrationKey },
       });
 
       navigate("/login");
 
     } catch (err) {
 
-      setError(
-        err.response?.data?.detail ||
-        "Registration failed"
-      );
+      setError(apiErrorMessage(err, "Registration failed"));
 
     } finally {
       setLoading(false);
@@ -137,6 +137,8 @@ function Register() {
                     : "password"
                 }
                 placeholder="Create a password"
+                minLength={8}
+                maxLength={256}
                 value={password}
                 onChange={(e) => {
                   setPassword(e.target.value);
@@ -164,6 +166,18 @@ function Register() {
 
             </div>
 
+          </div>
+
+          <div className="auth-input-group">
+            <label htmlFor="registration-key">Registration key</label>
+            <input
+              id="registration-key"
+              type="password"
+              autoComplete="off"
+              value={registrationKey}
+              onChange={(event) => setRegistrationKey(event.target.value)}
+              required
+            />
           </div>
 
           {/* Register Button */}

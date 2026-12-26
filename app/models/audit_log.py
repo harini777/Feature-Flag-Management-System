@@ -15,7 +15,7 @@ class AuditLog(Base):
     )
 
     performed_by = Column(
-        String(100)
+        String(254)
     )
 
     details = Column(Text)

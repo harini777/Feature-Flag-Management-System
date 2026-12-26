@@ -11,10 +11,7 @@ import AuditLogs from "./pages/AuditLogs";
 import Register from "./pages/Register";
 import EvaluationAnalytics from "./pages/EvaluationAnalytics";
 import Settings from "./pages/Settings";
-
-import {
-  NotificationProvider,
-} from "./context/NotificationContext";
+import RequireSession from "./components/RequireSession";
 
 function App() {
 
@@ -55,63 +52,31 @@ function App() {
   return (
     <BrowserRouter>
 
-      <NotificationProvider>
+      <Routes>
 
-        <Routes>
+        <Route
+          path="/"
+          element={<Landing />}
+        />
 
-          <Route
-            path="/"
-            element={<Landing />}
-          />
+        <Route
+          path="/login"
+          element={<Login />}
+        />
 
-          <Route
-            path="/login"
-            element={<Login />}
-          />
+        <Route path="/register" element={<Register />} />
 
-          <Route
-            path="/dashboard"
-            element={<Dashboard />}
-          />
+        <Route element={<RequireSession />}>
+          <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/flags" element={<Flags />} />
+          <Route path="/environments" element={<Environments />} />
+          <Route path="/targeting" element={<Targeting />} />
+          <Route path="/audit-logs" element={<AuditLogs />} />
+          <Route path="/evaluation-analytics" element={<EvaluationAnalytics />} />
+          <Route path="/settings" element={<Settings />} />
+        </Route>
 
-          <Route
-            path="/flags"
-            element={<Flags />}
-          />
-
-          <Route
-            path="/environments"
-            element={<Environments />}
-          />
-
-          <Route
-            path="/targeting"
-            element={<Targeting />}
-          />
-
-          <Route
-            path="/audit-logs"
-            element={<AuditLogs />}
-          />
-
-          <Route
-            path="/register"
-            element={<Register />}
-          />
-
-          <Route
-            path="/evaluation-analytics"
-            element={<EvaluationAnalytics />}
-          />
-
-          <Route
-            path="/settings"
-            element={<Settings />}
-          />
-
-        </Routes>
-
-      </NotificationProvider>
+      </Routes>
 
     </BrowserRouter>
   );

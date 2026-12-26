@@ -36,9 +36,9 @@
 
 Releasing code directly to 100% of users introduces high blast-radius risks. **FeatureFlow** empowers engineering and product teams to:
 - **Decouple Deployments from Releases**: Ship code anytime; turn features on when ready.
-- **Canary & Percentage Rollouts**: Roll out features to 5%, 25%, 50%, or 100% of traffic using deterministic MurmurHash/SHA-256 bucketing.
+- **Canary & Percentage Rollouts**: Roll out features to 5%, 25%, 50%, or 100% of traffic using deterministic bucketing.
 - **Targeted Segmentation**: Serve features specifically to internal testers, VIP tiers, beta groups, or geographical regions.
-- **Sub-Millisecond Evaluation**: Cache flag states in Redis with deterministic hashing and automated TTL cache invalidation.
+- **Redis-backed Evaluation**: Cache flag configuration and evaluate targeting against each request.
 - **Audit Trails & Governance**: Track who changed what, when, and maintain full flag version history for rollback safety.
 
 ---
@@ -51,9 +51,9 @@ Releasing code directly to 100% of users introduces high blast-radius risks. **F
 | **Advanced Targeting Engine** | Evaluate rules based on `user_id`, `group_name`, and custom attributes (`country`, `subscription_tier`, `role`, etc.). |
 | **Comprehensive Operator Library** | Supports `=`, `!=`, `contains`, `starts_with`, `ends_with`, `in`, and `not_in`. |
 | **Multi-Environment Support** | Isolated flags, rules, and states across `Development`, `Staging`, and `Production`. |
-| **Sub-Millisecond In-Memory Cache** | Low-latency flag evaluation backed by Redis with automated cache invalidation on rule updates. |
-| **Real-Time Evaluation Analytics** | Track evaluation frequency, cache hit/miss rates, and daily trends with Recharts visualizations. |
-| **Audit Logs & Version History** | Complete change logs capturing previous state, new state, user ID, and timestamp with `FlagVersion` records. |
+| **Flag Configuration Cache** | Cache flag configuration by environment and flag key, with invalidation on flag and rule changes. |
+| **Real-Time Evaluation Analytics** | Track hourly evaluation counts per flag and environment with Recharts visualizations. |
+| **Audit Logs & Version History** | Audit flag, rule, and environment changes and roll back flags to recorded snapshots. |
 | **Modern React Dashboard** | Responsive UI with dark-accent aesthetics, live filtering, and modal builders. |
 
 ---
@@ -83,13 +83,10 @@ flowchart TD
 
 ### Evaluation Lifecycle
 
-1. **Client Request**: Client queries `POST /evaluate` passing `flag_key`, `environment_name`, and optional `user_context`.
-2. **Cache Lookup**: Evaluator hashes `(env:flag:user_id)` into a Redis key. If present, returns immediately (`< 1ms`).
-3. **Engine Evaluation**:
-   - Validates environment and flag status.
-   - If flag is disabled, returns `False`.
-   - Iterates targeting rules (user ID match, group match, custom attributes, percentage rollout hashing).
-4. **Cache Write & Analytics**: Caches result in Redis with a 300s TTL and increments evaluation analytics counters.
+1. Call `POST /evaluate` with `flag_key`, `environment_name`, and optional `user_context`.
+2. The evaluator loads flag configuration and rules from Redis. On a cache miss, it loads them from PostgreSQL and caches them for 60 seconds. A cache hit needs no PostgreSQL query.
+3. The evaluator applies targeting to the current request. Flag and rule writes and environment renames or deletions invalidate affected cache entries.
+4. Successful evaluations increment the hourly counter for that flag and environment.
 
 ---
 
@@ -102,7 +99,7 @@ flowchart TD
 - **Caching & Analytics**: [Redis](https://redis.io/)
 - **Validation**: [Pydantic v2](https://docs.pydantic.dev/)
 - **ASGI Server**: [Uvicorn](https://www.uvicorn.org/)
-- **Testing**: [Pytest 9](https://docs.pytest.org/) with `unittest.mock`
+- **Testing**: [Pytest 9](https://docs.pytest.org/) with unit tests and API tests using SQLite and fakeredis
 
 ### Frontend
 - **Framework**: [React 18](https://reactjs.org/) (Create React App)
@@ -195,7 +192,12 @@ Ensure the following are installed on your machine:
    REDIS_HOST=localhost
    REDIS_PORT=6379
    REDIS_DB=0
+   JWT_SECRET=
+   EVALUATION_API_KEY=
+   REGISTRATION_KEY=
    ```
+
+   Generate a different value for each of the three auth settings with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Keep the JWT secret on the backend. Share the registration key with workspace operators and the evaluation key with applications that evaluate flags.
 
 5. **Run Database Migrations**:
    ```bash
@@ -234,8 +236,24 @@ Ensure the following are installed on your machine:
 
 ### Flag Evaluation API
 
+### Authentication
+
+Register through the web app using the registration key, then sign in. Each registered account can administer the shared workspace. Passwords are hashed with [Argon2id](https://argon2-cffi.readthedocs.io/en/stable/howto.html).
+
+| Method | Endpoint | Access |
+|---|---|---|
+| `POST` | `/auth/register` | `X-Registration-Key` header and a JSON body with `name`, `email`, and `password` |
+| `POST` | `/auth/login` | JSON body with `email` and `password`. Returns a bearer token valid for one hour. |
+| `GET` | `/auth/me` | Bearer token. Returns the signed-in user's profile. |
+| `PUT` | `/auth/change-password` | Bearer token and a JSON body with `current_password` and `new_password`. Returns a replacement token and invalidates the previous tokens. |
+| `GET`, `PUT` | `/notifications/preferences` | Bearer token. Reads or updates the signed-in user's `flag_changes` preference. |
+
+Send the login token as `Authorization: Bearer <access_token>` on admin requests. Audit events and new flag versions identify the signed-in account by email. Use HTTPS when exposing the application outside localhost.
+
 #### `POST /evaluate`
 Evaluates whether a feature flag should be enabled for a given context.
+
+Send the evaluation key as `X-API-Key: <evaluation_key>`.
 
 **Request Body:**
 ```json
@@ -254,10 +272,14 @@ Evaluates whether a feature flag should be enabled for a given context.
 **Response (`200 OK`):**
 ```json
 {
-  "flag_key": "new_checkout_flow",
+  "success": true,
+  "message": "Matched attribute rule (country = US)",
+  "environment": "production",
+  "flag": "new_checkout_flow",
+  "type": "boolean",
   "enabled": true,
-  "reason": "Targeting rule matched: country = US",
-  "cached": false
+  "value": "true",
+  "user_context": {"user_id": 1042, "country": "US", "subscription": "premium", "groups": ["beta_testers"]}
 }
 ```
 
@@ -267,17 +289,20 @@ Evaluates whether a feature flag should be enabled for a given context.
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `GET` | `/flags` | List all feature flags (supports `?environment_id=`) |
+| `GET` | `/flags` | List all feature flags |
 | `POST` | `/flags` | Create a new feature flag |
 | `PUT` | `/flags/{id}` | Update flag state (records `FlagVersion` + `AuditLog`) |
 | `DELETE` | `/flags/{id}` | Delete a flag and cascade associated rules |
-| `GET` | `/flags/{id}/versions` | Retrieve version history for a flag |
+| `GET` | `/flags/{id}/versions` | Retrieve version history and snapshots for a flag |
+| `POST` | `/flags/{id}/rollback/{version}` | Restore the flag and its rules from a snapshot |
 | `GET` | `/targeting-rules` | List all targeting rules |
 | `POST` | `/targeting-rules` | Create a targeting rule (user ID, group, rollout %, attribute) |
 | `PUT` | `/targeting-rules/{id}` | Update an existing targeting rule |
 | `DELETE` | `/targeting-rules/{id}` | Delete a targeting rule |
 | `GET` | `/environments` | List all environments (Development, Staging, Production) |
 | `POST` | `/environments` | Create an environment |
+| `PUT` | `/environments/{id}` | Update an environment |
+| `DELETE` | `/environments/{id}` | Delete an environment and audit its removed flags |
 | `GET` | `/audit-logs` | Retrieve recent audit logs |
 | `GET` | `/evaluation-analytics` | Get real-time Redis-backed flag evaluation metrics |
 
@@ -285,45 +310,29 @@ Evaluates whether a feature flag should be enabled for a given context.
 
 ## 🎯 Evaluation Engine & Targeting Rules
 
-The engine evaluates rules in sequential priority:
+1. A disabled flag evaluates to off.
+2. A matching user ID, group, or custom attribute rule turns the flag on. Group rules use request groups and stored memberships.
+3. If no targeting rule matches and a percentage rule exists, the evaluator places the user in a deterministic bucket from 0 to 99. The flag is on when the bucket is below the percentage. Requests without a user ID evaluate to off at this step.
+4. If targeting rules exist and none applies, the flag is off. An enabled flag with no rules evaluates to on.
 
-1. **Environment & Global State Check**: If the flag is disabled globally in the requested environment, it immediately returns `False`.
-2. **User ID Targeting**: Direct whitelist or blacklist checks against `user_context["user_id"]`.
-3. **User Group Membership**: Matches against user groups in `user_context["groups"]` or stored database memberships.
-4. **Custom Attribute Rules**: Evaluates arbitrary metadata against operators:
-   - `=` / `equals`: Exact match
-   - `!=` / `not_equals`: Inverted match
-   - `contains`: Substring match
-   - `starts_with`: Prefix match
-   - `ends_with`: Suffix match
-   - `in`: Multi-value inclusion
-5. **Percentage Rollout**: Computes a deterministic integer hash (`0-99`) from `(flag_key + str(user_id))`. If `hash_value < rollout_percentage`, the feature is enabled.
+Targeting operators include `=`, `==`, `equals`, `!=`, `not_equals`, `contains`, `starts_with`, `ends_with`, `in`, and `not_in`. A flag can have one percentage rule with an integer value from 0 to 100.
+
+Flag keys are unique within an environment. Environment names are unique. Both must be nonblank and cannot contain colons.
+
+Rollback uses the flag's version number and appends a new version and audit event. Earlier history is still readable, and rollback requires a stored snapshot. Per-environment analytics are collected from new evaluations.
 
 ---
 
 ## 🧪 Running Tests
 
-The test suite provides comprehensive unit coverage for the evaluation engine, targeting rules, caching, and percentage rollouts.
-
-Run the test suite with `pytest`:
+The backend suite covers evaluation, caching, validation, snapshots, rollback, auditing, analytics, authentication, and user preferences. The API tests use SQLite and fakeredis.
 
 ```bash
-# Run all tests
-pytest tests/ -v
-
-# Run with coverage report
-pytest --cov=app tests/
+python -m pytest
+cd frontend
+CI=true npm test -- --watchAll=false
+npm run build
 ```
-
-**Test Suite Coverage Summary:**
-- Operator matching (`=`, `!=`, `contains`, `starts_with`, `ends_with`, `in`, `not_in`)
-- Missing environment / flag handling
-- Disabled flag short-circuiting
-- User ID whitelisting & blacklisting
-- Contextual group & DB group evaluation
-- Generic attribute targeting
-- Deterministic percentage rollout gating (0%, 50%, 100%)
-- Redis cache hit & cache bypass validation
 
 ---
 

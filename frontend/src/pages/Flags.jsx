@@ -54,8 +54,6 @@ function Flags() {
 
         setLoading(true);
 
-        const token = localStorage.getItem("token");
-
         const [
           flagsResponse,
           environmentsResponse,
@@ -66,15 +64,7 @@ function Flags() {
 
           api.get("/environments"),
 
-          api.get(
-            "/notifications/preferences",
-            {
-              headers: {
-                Authorization: `Bearer ${token}`,
-              },
-            }
-          ),
-
+          api.get("/notifications/preferences"),
         ]);
 
 

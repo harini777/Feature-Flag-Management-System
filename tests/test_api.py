@@ -20,6 +20,7 @@ from app.services.rollout_service import is_user_in_rollout
 
 @pytest.fixture
 def api(monkeypatch):
+    configure_auth(monkeypatch)
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -43,6 +44,8 @@ def api(monkeypatch):
     monkeypatch.setitem(app.dependency_overrides, get_db, test_db)
     try:
         with TestClient(app) as client:
+            assert register(client, "phase-tests@example.com").status_code == 201
+            client.headers.update(bearer(login(client, "phase-tests@example.com")))
             yield client, sessions, cache
     finally:
         cache.close()
@@ -74,7 +77,7 @@ def create_rule(client, flag_id, attribute, value):
 def evaluate(client, context=None, *, environment="production", key="dark_mode"):
     response = client.post("/evaluate", json={
         "environment_name": environment, "flag_key": key, "user_context": context,
-    })
+    }, headers={"X-API-Key": EVALUATION_KEY})
     assert response.status_code == 200
     return response.json()
 
@@ -507,3 +510,138 @@ def test_evaluation_analytics_are_scoped_to_environment(api):
         "production": (production_id, production_flag, 1),
         "staging": (staging_id, staging_flag, 2),
     }
+
+
+REGISTRATION_KEY = "test-registration-key"
+EVALUATION_KEY = "test-evaluation-key"
+JWT_SECRET = "test-secret-for-signing-tokens-only"
+
+
+def configure_auth(monkeypatch):
+    monkeypatch.setenv("REGISTRATION_KEY", REGISTRATION_KEY)
+    monkeypatch.setenv("EVALUATION_API_KEY", EVALUATION_KEY)
+    monkeypatch.setenv("JWT_SECRET", JWT_SECRET)
+
+
+def register(client, email, password="correct horse battery staple"):
+    return client.post(
+        "/auth/register",
+        headers={"X-Registration-Key": REGISTRATION_KEY},
+        json={"name": "Test Operator", "email": email, "password": password},
+    )
+
+
+def login(client, email, password="correct horse battery staple"):
+    return client.post("/auth/login", json={"email": email, "password": password})
+
+
+def bearer(response):
+    assert response.status_code == 200
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+def test_empty_login_and_anonymous_admin_requests_are_rejected(api, monkeypatch):
+    client, _, _ = api
+    configure_auth(monkeypatch)
+    environment_id = create_environment(client)
+    with TestClient(app) as anonymous:
+        assert anonymous.post("/auth/login", json={}).status_code == 422
+        assert anonymous.post("/auth/register", json={
+            "name": "Operator", "email": "uninvited@example.com", "password": "some passphrase",
+        }).status_code == 401
+        for path in (
+            "/flags", "/targeting-rules", "/environments", "/audit-logs",
+            "/evaluation-analytics", "/notifications/preferences", "/auth/me",
+        ):
+            assert anonymous.get(path).status_code == 401
+        assert anonymous.delete(f"/environments/{environment_id}").status_code == 401
+        assert anonymous.post("/flags/1/rollback/1").status_code == 401
+        assert anonymous.put("/auth/change-password", json={}).status_code == 401
+    assert client.get(f"/environments/{environment_id}").status_code == 200
+
+
+def test_account_persists_and_password_change_rotates_access(api, monkeypatch):
+    _, sessions, _ = api
+    configure_auth(monkeypatch)
+    with TestClient(app) as client:
+        email = "operator@example.com"
+        original = "original strong password"
+        replacement = "replacement strong password"
+        assert register(client, email, original).status_code == 201
+        assert register(client, "Operator@EXAMPLE.COM", original).status_code == 409
+        assert login(client, email, "wrong").status_code == 401
+        original_headers = bearer(login(client, "Operator@EXAMPLE.COM", original))
+        assert client.get("/auth/me", headers=original_headers).json()["email"] == email
+
+        from sqlalchemy import text
+        with sessions() as db:
+            stored = db.execute(text("SELECT password_hash FROM users WHERE email = :email"), {"email": email}).scalar_one()
+        assert stored.startswith("$argon2id$")
+        assert original not in stored
+
+        assert client.put("/auth/change-password", headers=original_headers, json={
+            "current_password": "wrong", "new_password": replacement,
+        }).status_code == 400
+        changed = client.put("/auth/change-password", headers=original_headers, json={
+            "current_password": original, "new_password": replacement,
+        })
+        replacement_headers = bearer(changed)
+        assert client.get("/flags", headers=original_headers).status_code == 401
+        assert client.get("/flags", headers=replacement_headers).status_code == 200
+        assert login(client, email, original).status_code == 401
+        assert login(client, email, replacement).status_code == 200
+
+
+def test_evaluation_requires_its_own_api_key(api):
+    client, _, _ = api
+    create_flag(client, create_environment(client))
+    payload = {"environment_name": "production", "flag_key": "dark_mode"}
+    assert client.post("/evaluate", json=payload).status_code == 401
+    with TestClient(app) as anonymous:
+        assert anonymous.post("/evaluate", json=payload).status_code == 401
+        assert anonymous.post("/evaluate", json=payload, headers={"X-API-Key": "wrong"}).status_code == 401
+        result = anonymous.post("/evaluate", json=payload, headers={"X-API-Key": EVALUATION_KEY})
+        assert result.status_code == 200
+        assert result.json()["enabled"] is True
+
+
+def test_expired_access_tokens_are_rejected(api, monkeypatch):
+    from datetime import timedelta
+
+    from app.services import auth
+
+    client, _, _ = api
+    monkeypatch.setattr(auth, "_TOKEN_LIFETIME", timedelta(seconds=-1))
+    expired = bearer(login(client, "phase-tests@example.com"))
+    assert client.get("/flags", headers=expired).status_code == 401
+
+
+def test_account_preferences_and_mutation_actors_are_per_user(api):
+    client, _, _ = api
+    first_actor = "phase-tests@example.com"
+    second_actor = "second@example.com"
+    with TestClient(app) as second:
+        assert register(second, second_actor).status_code == 201
+        second.headers.update(bearer(login(second, second_actor)))
+        assert client.put("/notifications/preferences", json={"flag_changes": False}).json() == {"flag_changes": False}
+        assert second.get("/notifications/preferences").json() == {"flag_changes": True}
+        assert second.put("/notifications/preferences", json={"flag_changes": True}).status_code == 200
+        assert client.get("/notifications/preferences").json() == {"flag_changes": False}
+
+        env_id = create_environment(client)
+        flag_id = create_flag(client, env_id)
+        create_rule(second, flag_id, "country", "India")
+        assert second.post(f"/flags/{flag_id}/rollback/1").status_code == 200
+
+        versions = client.get(f"/flags/{flag_id}/versions").json()
+        assert [version["changed_by"] for version in versions] == [second_actor, second_actor, first_actor]
+        assert second.delete(f"/environments/{env_id}").status_code == 200
+        logs = {log["action"]: log["actor"] for log in client.get("/audit-logs").json()}
+        assert logs == {
+            "ENVIRONMENT_CREATE": first_actor,
+            "CREATE": first_actor,
+            "TARGETING_RULE_CREATE": second_actor,
+            "ROLLBACK": second_actor,
+            "DELETE": second_actor,
+            "ENVIRONMENT_DELETE": second_actor,
+        }

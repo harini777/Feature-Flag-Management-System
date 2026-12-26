@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
-import api from "../api";
+import api, { apiErrorMessage, clearSession } from "../api";
 import "./settings.css";
 
 function Settings() {
@@ -40,8 +40,8 @@ function Settings() {
   const [flagNotifications, setFlagNotifications] =
     useState(true);
 
-  const [notificationLoading, setNotificationLoading] =
-    useState(true);
+  const [notificationLoading, setNotificationLoading] = useState(true);
+  const [notificationError, setNotificationError] = useState("");
 
   /* =========================
      PASSWORD MODAL
@@ -107,58 +107,18 @@ function Settings() {
   ========================= */
 
   useEffect(() => {
-    const loadNotificationPreferences = async () => {
-      try {
-        const token = localStorage.getItem("token");
-
-        if (!token) {
-          console.error(
-            "No authentication token found."
-          );
-          setNotificationLoading(false);
-          return;
+    const controller = new AbortController();
+    api.get("/notifications/preferences", { signal: controller.signal })
+      .then(({ data }) => setFlagNotifications(data.flag_changes))
+      .catch((error) => {
+        if (!controller.signal.aborted) {
+          setNotificationError(apiErrorMessage(error, "Unable to load notification preferences."));
         }
-
-        const response = await api.get(
-          "/notifications/preferences",
-          {
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
-          }
-        );
-
-        /*
-         * Only use flag_changes.
-         * Audit notifications are no longer used.
-         */
-
-        setFlagNotifications(
-          response.data.flag_changes !== false
-        );
-
-        /*
-         * Keep localStorage synchronized.
-         * This is important because Flags.jsx
-         * reads this value before showing a popup.
-         */
-
-        localStorage.setItem(
-          "flagNotifications",
-          String(response.data.flag_changes !== false)
-        );
-
-      } catch (error) {
-        console.error(
-          "NOTIFICATION PREFERENCES ERROR:",
-          error
-        );
-      } finally {
-        setNotificationLoading(false);
-      }
-    };
-
-    loadNotificationPreferences();
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setNotificationLoading(false);
+      });
+    return () => controller.abort();
   }, []);
 
   /* =========================
@@ -240,96 +200,17 @@ function Settings() {
   ========================= */
 
   const handleFlagNotification = async () => {
-    const newValue = !flagNotifications;
-
-    /*
-     * Update UI immediately
-     */
-
-    setFlagNotifications(newValue);
-
-    /*
-     * IMPORTANT:
-     * Update localStorage immediately.
-     *
-     * Flags.jsx checks this value before
-     * displaying the notification popup.
-     */
-
-    localStorage.setItem(
-      "flagNotifications",
-      String(newValue)
-    );
-
+    setNotificationLoading(true);
+    setNotificationError("");
     try {
-      const token = localStorage.getItem("token");
-
-      if (!token) {
-        throw new Error(
-          "Authentication token not found."
-        );
-      }
-
-      const response = await api.put(
-        "/notifications/preferences",
-        {
-          /*
-           * Only flag_changes is relevant.
-           *
-           * If your backend currently requires
-           * audit_activity, we keep its existing
-           * value without displaying/managing it
-           * in the UI.
-           */
-          flag_changes: newValue,
-        },
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
-
-      const savedValue =
-        response.data.flag_changes !== false;
-
-      /*
-       * Sync UI with backend
-       */
-
-      setFlagNotifications(savedValue);
-
-      /*
-       * Sync localStorage with backend
-       */
-
-      localStorage.setItem(
-        "flagNotifications",
-        String(savedValue)
-      );
-
+      const { data } = await api.put("/notifications/preferences", {
+        flag_changes: !flagNotifications,
+      });
+      setFlagNotifications(data.flag_changes);
     } catch (error) {
-      console.error(
-        "FLAG NOTIFICATION UPDATE ERROR:",
-        error
-      );
-
-      /*
-       * Revert UI
-       */
-
-      setFlagNotifications(
-        !newValue
-      );
-
-      /*
-       * Revert localStorage
-       */
-
-      localStorage.setItem(
-        "flagNotifications",
-        String(!newValue)
-      );
+      setNotificationError(apiErrorMessage(error, "Unable to update the notification preference."));
+    } finally {
+      setNotificationLoading(false);
     }
   };
 
@@ -388,9 +269,9 @@ function Settings() {
       return;
     }
 
-    if (newPassword.length < 6) {
+    if (newPassword.length < 8) {
       setPasswordError(
-        "New password must contain at least 6 characters."
+        "New password must contain at least 8 characters."
       );
       return;
     }
@@ -412,20 +293,11 @@ function Settings() {
     setPasswordLoading(true);
 
     try {
-      const token = localStorage.getItem("token");
-
-      await api.put(
-        "/auth/change-password",
-        {
-          current_password: currentPassword,
-          new_password: newPassword,
-        },
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
+      const { data } = await api.put("/auth/change-password", {
+        current_password: currentPassword,
+        new_password: newPassword,
+      });
+      localStorage.setItem("token", data.access_token);
 
       setPasswordSuccess(
         "Password changed successfully."
@@ -440,15 +312,7 @@ function Settings() {
       setShowConfirmPassword(false);
 
     } catch (error) {
-      console.error(
-        "PASSWORD CHANGE ERROR:",
-        error
-      );
-
-      setPasswordError(
-        error.response?.data?.detail ||
-          "Unable to change password."
-      );
+      setPasswordError(apiErrorMessage(error, "Unable to change password."));
 
     } finally {
       setPasswordLoading(false);
@@ -460,10 +324,8 @@ function Settings() {
   ========================= */
 
   const handleLogout = () => {
-    localStorage.removeItem("user");
-    localStorage.removeItem("token");
-
-    navigate("/login");
+    clearSession();
+    navigate("/login", { replace: true });
   };
 
   /* =========================
@@ -745,6 +607,8 @@ function Settings() {
           </button>
 
         </div>
+
+        {notificationError && <p role="alert">{notificationError}</p>}
 
       </section>
 

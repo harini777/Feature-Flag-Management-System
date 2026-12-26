@@ -1,9 +1,46 @@
 import axios from "axios";
-// Create a reusable Axios instance for communicating
-// with our FastAPI backend.
-const api = axios.create({
-    // FastAPI backend is running on port 8000,it tells the fastapi is running on localhost 8000 to reactfrontend
-  baseURL: "http://localhost:8000",
+
+const api = axios.create({ baseURL: "http://localhost:8000" });
+
+export function clearSession() {
+  localStorage.removeItem("token");
+  localStorage.removeItem("user");
+}
+
+export function apiErrorMessage(error, fallback) {
+  const detail = error.response?.data?.detail;
+  return typeof detail === "string" ? detail : detail?.[0]?.msg || fallback;
+}
+
+api.interceptors.request.use((config) => {
+  const token = localStorage.getItem("token");
+  const publicAuthRequest = ["/auth/login", "/auth/register"].includes(config.url);
+  if (token && !publicAuthRequest && config.url?.startsWith("/") && !config.url.startsWith("//")) {
+    config.headers.set("Authorization", `Bearer ${token}`);
+  }
+  return config;
 });
+
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const token = localStorage.getItem("token");
+    if (
+      error.response?.status === 401 && token &&
+      error.config?.headers?.get("Authorization") === `Bearer ${token}`
+    ) {
+      clearSession();
+      window.dispatchEvent(new Event("featureflow:session-expired"));
+    }
+    if (error.config) {
+      error.config.headers?.delete("Authorization");
+      error.config.headers?.delete("X-Registration-Key");
+      if (error.config.url?.startsWith("/auth/")) {
+        delete error.config.data;
+      }
+    }
+    return Promise.reject(error);
+  }
+);
 
 export default api;

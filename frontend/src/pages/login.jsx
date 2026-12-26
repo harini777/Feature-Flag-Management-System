@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import api from "../api";
+import { useLocation, useNavigate } from "react-router-dom";
+import api, { apiErrorMessage } from "../api";
 import "./login.css";
 
 function Login() {
@@ -11,6 +11,7 @@ function Login() {
   const [loading, setLoading] = useState(false);
 
   const navigate = useNavigate();
+  const location = useLocation();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -25,58 +26,15 @@ function Login() {
     setLoading(true);
 
     try {
-      // Login API
-      const response = await api.post("/auth/login", {
-        email,
-        password,
-      });
+      const { data } = await api.post("/auth/login", { email, password });
+      localStorage.setItem("token", data.access_token);
+      localStorage.setItem("user", JSON.stringify(data.user));
 
-      console.log("LOGIN RESPONSE:", response.data);
-
-      // =========================
-      // SAVE TOKEN
-      // =========================
-
-      localStorage.setItem(
-        "token",
-        response.data.access_token
-      );
-
-      // =========================
-      // SAVE COMPLETE USER
-      // =========================
-
-      const loggedInUser = {
-        user_id: response.data.user.user_id,
-        name: response.data.user.name,
-        email: response.data.user.email,
-      };
-
-      localStorage.setItem(
-        "user",
-        JSON.stringify(loggedInUser)
-      );
-
-      console.log(
-        "SAVED USER:",
-        loggedInUser
-      );
-
-      // Go to dashboard
-      navigate("/dashboard");
-
-    } catch (err) {
-
-      console.error(
-        "LOGIN ERROR:",
-        err
-      );
-
-      setError(
-        err.response?.data?.detail ||
-        "Invalid email or password"
-      );
-
+      const from = location.state?.from;
+      const destination = from ? from.pathname + from.search + from.hash : "/dashboard";
+      navigate(destination, { replace: true });
+    } catch (error) {
+      setError(apiErrorMessage(error, "Unable to sign in"));
     } finally {
       setLoading(false);
     }

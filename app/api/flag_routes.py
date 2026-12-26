@@ -2,6 +2,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from sqlite3 import SQLITE_CONSTRAINT_UNIQUE
+from typing import Annotated
 from urllib.parse import quote, unquote
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -21,15 +22,13 @@ from app.schemas.environments import EnvironmentCreate, EnvironmentUpdate
 from app.schemas.feat_flag import FlagCreate, FlagUpdate
 from app.schemas.evaluation import EvaluationRequest
 from app.schemas.target import TargetingRuleCreate, TargetingRuleUpdate
+from app.services.auth import get_current_actor, get_current_user, require_evaluation_key
 from app.services.evaluation_engine import evaluate_flag, invalidate_flag_cache
 
-router = APIRouter(tags=["Feature Flags"])
+router = APIRouter(tags=["Feature Flags"], dependencies=[Depends(get_current_user)])
+evaluation_router = APIRouter(tags=["Evaluation"])
+Actor = Annotated[str, Depends(get_current_actor)]
 logger = logging.getLogger(__name__)
-
-notification_preferences = {
-    "flag_changes": True
-}
-
 
 # ---------------------------------------------------------------------------
 # SERIALIZERS
@@ -124,7 +123,8 @@ def create_audit_log(
     db: Session,
     action: str,
     details: dict,
-    performed_by: str = "system"
+    *,
+    performed_by: str
 ):
     audit_log = AuditLog(
         action=action,
@@ -191,7 +191,8 @@ def _record_flag_version(
     db: Session,
     flag: Flag,
     previous_snapshot: dict | None = None,
-    changed_by: str = "system",
+    *,
+    changed_by: str,
 ) -> dict:
     latest = (
         db.query(FlagVersion)
@@ -218,12 +219,12 @@ def _record_flag_version(
     return snapshot
 
 
-def _delete_flag(db: Session, flag: Flag):
+def _delete_flag(db: Session, flag: Flag, actor: str):
     create_audit_log(db, "DELETE", {
         "flag_id": flag.id,
         "environment_id": flag.environment_id,
         "previous_state": _flag_snapshot(db, flag),
-    })
+    }, performed_by=actor)
     db.query(TargetingRule).filter(TargetingRule.flag_id == flag.id).delete()
     db.query(FlagVersion).filter(FlagVersion.flag_id == flag.id).delete()
     db.delete(flag)
@@ -275,6 +276,7 @@ def get_flag(flag_id: int, db: Session = Depends(get_db)):
 @router.post("/flags", status_code=201)
 def create_flag(
     request: FlagCreate,
+    actor: Actor,
     db: Session = Depends(get_db)
 ):
     # Validate environment exists
@@ -299,7 +301,7 @@ def create_flag(
 
     db.add(flag)
     _flush_or_conflict(db, "Flag key already exists in this environment")
-    _record_flag_version(db, flag)
+    _record_flag_version(db, flag, changed_by=actor)
 
     create_audit_log(
         db=db,
@@ -308,7 +310,8 @@ def create_flag(
             "flag_id": flag.id,
             "environment_id": flag.environment_id,
             "new_state": serialize_flag(flag)
-        }
+        },
+        performed_by=actor,
     )
 
     environment_name = environment.name
@@ -323,6 +326,7 @@ def create_flag(
 def update_flag(
     flag_id: int,
     request: FlagUpdate,
+    actor: Actor,
     db: Session = Depends(get_db)
 ):
     flag = _lock_flag(db, flag_id)
@@ -342,7 +346,7 @@ def update_flag(
 
     _flush_or_conflict(db, "Flag key already exists in this environment")
 
-    new_state = _record_flag_version(db, flag, previous_state)
+    new_state = _record_flag_version(db, flag, previous_state, changed_by=actor)
 
     create_audit_log(
         db=db,
@@ -352,7 +356,8 @@ def update_flag(
             "environment_id": flag.environment_id,
             "previous_state": previous_state,
             "new_state": new_state,
-        }
+        },
+        performed_by=actor,
     )
 
     environment_name = environment.name if environment else None
@@ -368,12 +373,13 @@ def update_flag(
 @router.delete("/flags/{flag_id}")
 def delete_flag(
     flag_id: int,
+    actor: Actor,
     db: Session = Depends(get_db)
 ):
     flag = _lock_flag(db, flag_id)
     flag_key = flag.key
     environment_name = db.get(Environment, flag.environment_id).name
-    _delete_flag(db, flag)
+    _delete_flag(db, flag, actor)
     db.commit()
 
     invalidate_flag_cache(environment_name, flag_key)
@@ -399,7 +405,7 @@ def get_flag_versions(flag_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/flags/{flag_id}/rollback/{version}")
-def rollback_flag(flag_id: int, version: int, db: Session = Depends(get_db)):
+def rollback_flag(flag_id: int, version: int, actor: Actor, db: Session = Depends(get_db)):
     flag = _lock_flag(db, flag_id)
     target = (
         db.query(FlagVersion)
@@ -430,13 +436,13 @@ def rollback_flag(flag_id: int, version: int, db: Session = Depends(get_db)):
         for rule in snapshot["targeting_rules"]
     ])
     db.flush()
-    restored_state = _record_flag_version(db, flag, previous_state)
+    restored_state = _record_flag_version(db, flag, previous_state, changed_by=actor)
     create_audit_log(db, "ROLLBACK", {
         "flag_id": flag_id,
         "environment_id": flag.environment_id,
         "previous_state": previous_state,
         "new_state": restored_state,
-    })
+    }, performed_by=actor)
 
     result = serialize_flag(flag)
     db.commit()
@@ -476,6 +482,7 @@ def get_targeting_rule(
 @router.post("/targeting-rules", status_code=201)
 def create_targeting_rule(
     request: TargetingRuleCreate,
+    actor: Actor,
     db: Session = Depends(get_db)
 ):
     flag = _lock_flag(db, request.flag_id)
@@ -491,7 +498,7 @@ def create_targeting_rule(
     db.add(rule)
     _flush_or_conflict(db, "This flag already has a percentage rollout rule")
 
-    _record_flag_version(db, flag, previous_snapshot)
+    _record_flag_version(db, flag, previous_snapshot, changed_by=actor)
 
     environment = (
         db.query(Environment)
@@ -506,7 +513,8 @@ def create_targeting_rule(
             "flag_id": rule.flag_id,
             "environment_id": flag.environment_id,
             "new_state": serialize_targeting_rule(rule)
-        }
+        },
+        performed_by=actor,
     )
 
     db.commit()
@@ -523,6 +531,7 @@ def create_targeting_rule(
 def update_targeting_rule(
     rule_id: int,
     request: TargetingRuleUpdate,
+    actor: Actor,
     db: Session = Depends(get_db)
 ):
     rule, flag = _lock_rule_and_flag(db, rule_id)
@@ -534,7 +543,7 @@ def update_targeting_rule(
     rule.value = request.value
     _flush_or_conflict(db, "This flag already has a percentage rollout rule")
 
-    _record_flag_version(db, flag, previous_snapshot)
+    _record_flag_version(db, flag, previous_snapshot, changed_by=actor)
     environment = db.get(Environment, flag.environment_id)
 
     create_audit_log(
@@ -545,7 +554,8 @@ def update_targeting_rule(
             "environment_id": flag.environment_id,
             "previous_state": previous_state,
             "new_state": serialize_targeting_rule(rule)
-        }
+        },
+        performed_by=actor,
     )
 
     db.commit()
@@ -561,6 +571,7 @@ def update_targeting_rule(
 @router.delete("/targeting-rules/{rule_id}")
 def delete_targeting_rule(
     rule_id: int,
+    actor: Actor,
     db: Session = Depends(get_db)
 ):
     rule, flag = _lock_rule_and_flag(db, rule_id)
@@ -575,12 +586,13 @@ def delete_targeting_rule(
             "flag_id": rule.flag_id,
             "environment_id": flag.environment_id,
             "previous_state": previous_state
-        }
+        },
+        performed_by=actor,
     )
 
     db.delete(rule)
     db.flush()
-    _record_flag_version(db, flag, previous_snapshot)
+    _record_flag_version(db, flag, previous_snapshot, changed_by=actor)
     db.commit()
     invalidate_flag_cache(
         environment.name if environment else None,
@@ -622,6 +634,7 @@ def get_environment(
 @router.post("/environments", status_code=201)
 def create_environment(
     request: EnvironmentCreate,
+    actor: Actor,
     db: Session = Depends(get_db)
 ):
     environment = Environment(
@@ -634,7 +647,7 @@ def create_environment(
     create_audit_log(db, "ENVIRONMENT_CREATE", {
         "environment_id": environment.id,
         "new_state": serialize_environment(environment),
-    })
+    }, performed_by=actor)
     db.commit()
     db.refresh(environment)
 
@@ -645,6 +658,7 @@ def create_environment(
 def update_environment(
     environment_id: int,
     request: EnvironmentUpdate,
+    actor: Actor,
     db: Session = Depends(get_db)
 ):
     environment = (
@@ -673,7 +687,7 @@ def update_environment(
         "environment_id": environment_id,
         "previous_state": previous_state,
         "new_state": serialize_environment(environment),
-    })
+    }, performed_by=actor)
     db.commit()
     invalidate_flag_cache(old_name, *flag_keys)
     invalidate_flag_cache(request.name, *flag_keys)
@@ -685,6 +699,7 @@ def update_environment(
 @router.delete("/environments/{environment_id}")
 def delete_environment(
     environment_id: int,
+    actor: Actor,
     db: Session = Depends(get_db)
 ):
     environment = (
@@ -704,14 +719,14 @@ def delete_environment(
     )
     flag_keys = [flag.key for flag in flags]
     for flag in flags:
-        _delete_flag(db, flag)
+        _delete_flag(db, flag, actor)
 
     # Send flag deletes before deleting their parent environment.
     db.flush()
     create_audit_log(db, "ENVIRONMENT_DELETE", {
         "environment_id": environment_id,
         "previous_state": serialize_environment(environment),
-    })
+    }, performed_by=actor)
     db.delete(environment)
     db.commit()
     invalidate_flag_cache(environment_name, *flag_keys)
@@ -782,63 +797,10 @@ def get_evaluation_analytics(db: Session = Depends(get_db)):
 
 
 # ---------------------------------------------------------------------------
-# AUTH ROUTES (demo / stub)
-# ---------------------------------------------------------------------------
-
-@router.post("/auth/register")
-def register_user(request: dict):
-    return {
-        "message": "User registered successfully",
-        "user": {
-            "user_id": 1,
-            "name": request.get("name", "User"),
-            "email": request.get("email", "")
-        }
-    }
-
-
-@router.post("/auth/login")
-def login_user(request: dict):
-    return {
-        "access_token": "demo-token",
-        "token_type": "bearer",
-        "user": {
-            "user_id": 1,
-            "name": request.get("email", "User").split("@")[0] or "User",
-            "email": request.get("email", "")
-        }
-    }
-
-
-@router.put("/auth/change-password")
-def change_password():
-    return {"message": "Password changed successfully"}
-
-
-# ---------------------------------------------------------------------------
-# NOTIFICATION PREFERENCE ROUTES
-# ---------------------------------------------------------------------------
-
-@router.get("/notifications/preferences")
-def get_notification_preferences():
-    return notification_preferences
-
-
-@router.put("/notifications/preferences")
-def update_notification_preferences(request: dict):
-    if "flag_changes" in request:
-        notification_preferences["flag_changes"] = bool(
-            request["flag_changes"]
-        )
-
-    return notification_preferences
-
-
-# ---------------------------------------------------------------------------
 # EVALUATION ENDPOINT
 # ---------------------------------------------------------------------------
 
-@router.post("/evaluate")
+@evaluation_router.post("/evaluate", dependencies=[Depends(require_evaluation_key)])
 def evaluate(
     request: EvaluationRequest,
     db: Session = Depends(get_db)

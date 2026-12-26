@@ -1,7 +1,10 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.flag_routes import router
+from app.api.auth_routes import router as auth_router
+from app.api.flag_routes import evaluation_router, router
 
 app = FastAPI(
     title="Feature Flag Management System",
@@ -20,6 +23,18 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(RequestValidationError)
+async def validate_request(request: Request, error: RequestValidationError):
+    if request.url.path.startswith("/auth/"):
+        # Authentication bodies can contain passwords, including in validation errors.
+        errors = [
+            {key: value for key, value in detail.items() if key != "input"}
+            for detail in error.errors()
+        ]
+        error = RequestValidationError(errors)
+    return await request_validation_exception_handler(request, error)
+
+
 @app.get("/")
 def home():
     return {
@@ -28,3 +43,5 @@ def home():
 
 
 app.include_router(router)
+app.include_router(auth_router)
+app.include_router(evaluation_router)
