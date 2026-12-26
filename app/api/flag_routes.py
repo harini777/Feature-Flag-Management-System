@@ -800,6 +800,11 @@ def get_evaluation_analytics(db: Session = Depends(get_db)):
 # EVALUATION ENDPOINT
 # ---------------------------------------------------------------------------
 
+@router.post("/evaluate/test")
+def test_evaluation(request: EvaluationRequest, db: Session = Depends(get_db)):
+    return evaluate_flag(db, request.flag_key, request.environment_name, request.user_context)
+
+
 @evaluation_router.post("/evaluate", dependencies=[Depends(require_evaluation_key)])
 def evaluate(
     request: EvaluationRequest,

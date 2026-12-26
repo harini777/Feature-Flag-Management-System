@@ -67,7 +67,6 @@ def _make_db_mock(
     from app.models.environment import Environment
     from app.models.flag import Flag
     from app.models.targeting_rule import TargetingRule
-    from app.models.user_group_membership import UserGroupMembership
 
     env = MagicMock(spec=Environment)
     env.id = 1
@@ -95,8 +94,6 @@ def _make_db_mock(
             q.filter.return_value.first.return_value = flag
         elif model is TargetingRule:
             q.filter.return_value.order_by.return_value.all.return_value = rules
-        elif model is UserGroupMembership:
-            q.yield_per.return_value = []
         else:
             q.filter.return_value.all.return_value = []
             q.filter.return_value.first.return_value = None

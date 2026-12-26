@@ -7,7 +7,7 @@
 [![Pytest](https://img.shields.io/badge/Pytest-9.1-0A9EDC.svg?style=flat&logo=pytest&logoColor=white)](https://pytest.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-> A production-grade, high-performance feature flag management platform that decouples software deployment from feature release. Safely test in production, roll out features gradually, execute targeted user experiments, and trigger instant kill switches without redeploying code.
+> A feature flag workspace for rolling out features gradually, testing targeting rules, and rolling back changes without redeploying.
 
 ---
 
@@ -129,7 +129,7 @@ Feature-Flag-Management-System/
 │   │   ├── targeting_rule.py       # Segment & rollout rules
 │   │   ├── environment.py          # Dev / Staging / Production
 │   │   ├── audit_log.py            # Audit records
-│   │   └── user_group_membership.py
+│   │   └── user.py                # Accounts and notification preferences
 │   ├── schemas/                    # Pydantic request/response schemas
 │   └── services/
 │       ├── evaluation_engine.py    # Rule matching, hashing & cache logic
@@ -195,9 +195,12 @@ Ensure the following are installed on your machine:
    JWT_SECRET=
    EVALUATION_API_KEY=
    REGISTRATION_KEY=
+   CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
    ```
 
    Generate a different value for each of the three auth settings with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Keep the JWT secret on the backend. Share the registration key with workspace operators and the evaluation key with applications that evaluate flags.
+
+   Use `CORS_ORIGINS` for the comma-separated browser origins allowed to call the API. Keep the populated `.env` files and Redis persistence files out of Git. Commit the `.env.example` templates.
 
 5. **Run Database Migrations**:
    ```bash
@@ -214,6 +217,8 @@ Ensure the following are installed on your machine:
 
 ### Frontend Setup
 
+For a custom backend URL, copy `frontend/.env.example` to `frontend/.env` and set `REACT_APP_API_URL`. This value is public in the browser bundle, so keep credentials in the backend environment.
+
 1. **Navigate to the frontend directory**:
    ```bash
    cd frontend
@@ -221,7 +226,7 @@ Ensure the following are installed on your machine:
 
 2. **Install npm packages**:
    ```bash
-   npm install
+   npm ci
    ```
 
 3. **Start the React development server**:
@@ -245,10 +250,15 @@ Register through the web app using the registration key, then sign in. Each regi
 | `POST` | `/auth/register` | `X-Registration-Key` header and a JSON body with `name`, `email`, and `password` |
 | `POST` | `/auth/login` | JSON body with `email` and `password`. Returns a bearer token valid for one hour. |
 | `GET` | `/auth/me` | Bearer token. Returns the signed-in user's profile. |
+| `POST` | `/auth/logout` | Bearer token. Revokes the current session before it expires. |
 | `PUT` | `/auth/change-password` | Bearer token and a JSON body with `current_password` and `new_password`. Returns a replacement token and invalidates the previous tokens. |
 | `GET`, `PUT` | `/notifications/preferences` | Bearer token. Reads or updates the signed-in user's `flag_changes` preference. |
 
 Send the login token as `Authorization: Bearer <access_token>` on admin requests. Audit events and new flag versions identify the signed-in account by email. Use HTTPS when exposing the application outside localhost.
+
+After upgrading from a version that predates server-side logout, sign in again to receive a token with a session ID.
+
+Login and registration each allow five failed attempts per client IP in a fixed one-minute window. A blocked request returns `429` with a `Retry-After` header.
 
 #### `POST /evaluate`
 Evaluates whether a feature flag should be enabled for a given context.
@@ -295,6 +305,7 @@ Send the evaluation key as `X-API-Key: <evaluation_key>`.
 | `DELETE` | `/flags/{id}` | Delete a flag and cascade associated rules |
 | `GET` | `/flags/{id}/versions` | Retrieve version history and snapshots for a flag |
 | `POST` | `/flags/{id}/rollback/{version}` | Restore the flag and its rules from a snapshot |
+| `POST` | `/evaluate/test` | Test the same request body as `/evaluate` using a bearer token and leave analytics counts unchanged |
 | `GET` | `/targeting-rules` | List all targeting rules |
 | `POST` | `/targeting-rules` | Create a targeting rule (user ID, group, rollout %, attribute) |
 | `PUT` | `/targeting-rules/{id}` | Update an existing targeting rule |
@@ -306,12 +317,18 @@ Send the evaluation key as `X-API-Key: <evaluation_key>`.
 | `GET` | `/audit-logs` | Retrieve recent audit logs |
 | `GET` | `/evaluation-analytics` | Get real-time Redis-backed flag evaluation metrics |
 
+### Review a release
+
+Switch environments on **Feature flags** to see which flags are open to everyone, limited by rollout or targeting rules, or disabled. Open a flag by its key to review its rules and version history. Use **Who sees this?** to test a sample user without affecting analytics. Production changes ask for confirmation.
+
+The public landing page includes an interactive demo with sample data. FeatureFlow follows your device's appearance by default. Choose System, Light, or Dark from the theme menu or **Settings → Appearance**.
+
 ---
 
 ## 🎯 Evaluation Engine & Targeting Rules
 
 1. A disabled flag evaluates to off.
-2. A matching user ID, group, or custom attribute rule turns the flag on. Group rules use request groups and stored memberships.
+2. A matching user ID, group, or custom attribute rule turns the flag on. Group rules use `user_context.groups`.
 3. If no targeting rule matches and a percentage rule exists, the evaluator places the user in a deterministic bucket from 0 to 99. The flag is on when the bucket is below the percentage. Requests without a user ID evaluate to off at this step.
 4. If targeting rules exist and none applies, the flag is off. An enabled flag with no rules evaluates to on.
 
@@ -320,6 +337,8 @@ Targeting operators include `=`, `==`, `equals`, `!=`, `not_equals`, `contains`,
 Flag keys are unique within an environment. Environment names are unique. Both must be nonblank and cannot contain colons.
 
 Rollback uses the flag's version number and appends a new version and audit event. Earlier history is still readable, and rollback requires a stored snapshot. Per-environment analytics are collected from new evaluations.
+
+Open a flag's details to see its versions and confirm a rollback. The migration converts non-numeric rollout values to zero and removes the old membership table only when it is empty.
 
 ---
 

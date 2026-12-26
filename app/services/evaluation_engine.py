@@ -8,7 +8,6 @@ from app.cache.redis_client import redis_client
 from app.models.environment import Environment
 from app.models.flag import Flag
 from app.models.targeting_rule import TargetingRule
-from app.models.user_group_membership import UserGroupMembership
 from app.services.rollout_service import is_user_in_rollout, parse_rollout_percentage
 
 
@@ -81,23 +80,6 @@ def _match_operator(
     return False
 
 
-def _get_group_memberships(rules: list[TargetingRule], db: Session) -> dict[str, list[str]]:
-    group_rules = [rule for rule in rules if rule.attribute == "group_name"]
-    if not group_rules:
-        return {}
-
-    # Include matching database memberships so cache hits need no SQL queries.
-    groups_by_user = {}
-    memberships = db.query(UserGroupMembership).yield_per(1000)
-    for membership in memberships:
-        if any(
-            _match_operator(membership.group_name, rule.operator, rule.value)
-            for rule in group_rules
-        ):
-            groups_by_user.setdefault(membership.user_id, []).append(membership.group_name)
-    return groups_by_user
-
-
 def _load_flag_snapshot(db: Session, flag_key: str, environment_name: str) -> dict:
     environment = db.query(Environment).filter(Environment.name == environment_name).first()
     if environment is None:
@@ -131,7 +113,6 @@ def _load_flag_snapshot(db: Session, flag_key: str, environment_name: str) -> di
             {"attribute": rule.attribute, "operator": rule.operator, "value": rule.value}
             for rule in rules
         ],
-        "groups_by_user": _get_group_memberships(rules, db),
     }
 
 
@@ -186,7 +167,7 @@ def _decide(snapshot: dict, user_context: dict) -> tuple[bool, str]:
     if user_id is not None:
         user_id = str(user_id)
 
-    groups = set(snapshot["groups_by_user"].get(user_id, ()))
+    groups = set()
     context_groups = user_context.get("groups")
     if isinstance(context_groups, list):
         groups.update(str(group) for group in context_groups)

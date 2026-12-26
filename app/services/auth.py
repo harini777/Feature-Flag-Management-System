@@ -1,16 +1,19 @@
 import os
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from secrets import compare_digest, token_urlsafe
 from typing import Annotated
+from uuid import UUID, uuid4
 
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
-from fastapi import Depends, HTTPException, Security
+from fastapi import Depends, HTTPException, Response, Security
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
+from app.models.revoked_access_token import RevokedAccessToken
 from app.models.user import User
 
 _PASSWORD_HASHER = PasswordHasher()
@@ -21,8 +24,17 @@ _ALGORITHM = "HS256"
 _TOKEN_LIFETIME = timedelta(hours=1)
 
 bearer_scheme = HTTPBearer(auto_error=False)
-evaluation_key_scheme = APIKeyHeader(name="X-API-Key", auto_error=False)
-registration_key_scheme = APIKeyHeader(name="X-Registration-Key", auto_error=False)
+evaluation_key_scheme = APIKeyHeader(name="X-API-Key", scheme_name="EvaluationKey", auto_error=False)
+registration_key_scheme = APIKeyHeader(
+    name="X-Registration-Key", scheme_name="RegistrationKey", auto_error=False,
+)
+
+
+@dataclass(frozen=True)
+class AccessSession:
+    user: User
+    token_id: str
+    expires_at: datetime
 
 
 def hash_password(password: str) -> str:
@@ -53,6 +65,7 @@ def create_access_token(user: User) -> str:
             "iat": now,
             "exp": now + _TOKEN_LIFETIME,
             "ver": user.token_version,
+            "jti": uuid4().hex,
         },
         _jwt_secret(),
         algorithm=_ALGORITHM,
@@ -67,10 +80,11 @@ def invalid_session() -> HTTPException:
     )
 
 
-def get_current_user(
+def get_access_session(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme)],
     db: Annotated[Session, Depends(get_db)],
-) -> User:
+    response: Response,
+) -> AccessSession:
     if credentials is None:
         raise invalid_session()
 
@@ -82,18 +96,26 @@ def get_current_user(
             algorithms=[_ALGORITHM],
             issuer=_ISSUER,
             audience=_AUDIENCE,
-            options={"require": ["sub", "iss", "aud", "iat", "exp", "ver"]},
+            options={"require": ["sub", "iss", "aud", "iat", "exp", "ver", "jti"]},
         )
         user_id = int(claims["sub"])
-        if not 0 < user_id <= 2_147_483_647 or type(claims["ver"]) is not int:
+        if not 0 < user_id <= 2_147_483_647 or type(claims["ver"]) is not int or type(claims["exp"]) is not int:
             raise ValueError("Invalid account claims")
-    except (jwt.InvalidTokenError, ValueError, TypeError) as error:
+        token_id = UUID(claims["jti"]).hex
+        expires_at = datetime.fromtimestamp(claims["exp"], tz=timezone.utc)
+    except (jwt.InvalidTokenError, ValueError, TypeError, OverflowError, OSError) as error:
         raise invalid_session() from error
 
-    user = db.get(User, user_id)
-    if user is None or user.token_version != claims["ver"]:
+    revoked = db.query(RevokedAccessToken).filter(RevokedAccessToken.id == token_id).exists()
+    user = db.query(User).filter(User.id == user_id, User.token_version == claims["ver"], ~revoked).first()
+    if user is None:
         raise invalid_session()
-    return user
+    response.headers["Cache-Control"] = "no-store"
+    return AccessSession(user, token_id, expires_at)
+
+
+def get_current_user(session: Annotated[AccessSession, Depends(get_access_session)]) -> User:
+    return session.user
 
 
 def get_current_actor(user: Annotated[User, Depends(get_current_user)]) -> str:

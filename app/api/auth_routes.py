@@ -1,21 +1,26 @@
+from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from sqlalchemy import update
+from sqlalchemy import DateTime, bindparam, delete, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
+from app.models.revoked_access_token import RevokedAccessToken
 from app.models.user import User
 from app.schemas.auth import ChangePasswordRequest, LoginRequest, NotificationPreferences, RegisterRequest
 from app.services.auth import (
+    AccessSession,
     create_access_token,
+    get_access_session,
     get_current_user,
     hash_password,
     invalid_session,
     require_registration_key,
     verify_password,
 )
+from app.services.auth_rate_limit import limit_auth_attempts
 
 router = APIRouter(tags=["Authentication and settings"])
 CurrentUser = Annotated[User, Depends(get_current_user)]
@@ -31,7 +36,11 @@ def _session(user: User, response: Response) -> dict:
     return {"access_token": create_access_token(user), "token_type": "bearer", "user": _profile(user)}
 
 
-@router.post("/auth/register", status_code=201, dependencies=[Depends(require_registration_key)])
+@router.post(
+    "/auth/register",
+    status_code=201,
+    dependencies=[Depends(limit_auth_attempts), Depends(require_registration_key)],
+)
 def register_user(request: RegisterRequest, db: Database):
     user = User(
         name=request.name,
@@ -53,7 +62,7 @@ def register_user(request: RegisterRequest, db: Database):
     return {"message": "User registered successfully", "user": _profile(user)}
 
 
-@router.post("/auth/login")
+@router.post("/auth/login", dependencies=[Depends(limit_auth_attempts)])
 def login_user(request: LoginRequest, response: Response, db: Database):
     user = db.query(User).filter(User.email == request.email).first()
     password_hash = user.password_hash if user else None
@@ -65,6 +74,20 @@ def login_user(request: LoginRequest, response: Response, db: Database):
 @router.get("/auth/me")
 def get_profile(user: CurrentUser):
     return _profile(user)
+
+
+@router.post("/auth/logout", status_code=204)
+def logout(session: Annotated[AccessSession, Depends(get_access_session)], db: Database):
+    db.execute(delete(RevokedAccessToken).where(RevokedAccessToken.expires_at <= datetime.now(timezone.utc)))
+    # Concurrent sign-outs of the same session both leave that session revoked.
+    db.execute(
+        text("""
+            INSERT INTO revoked_access_tokens (id, expires_at) VALUES (:id, :expires_at)
+            ON CONFLICT (id) DO NOTHING
+        """).bindparams(bindparam("expires_at", type_=DateTime(timezone=True))),
+        {"id": session.token_id, "expires_at": session.expires_at},
+    )
+    db.commit()
 
 
 @router.put("/auth/change-password")

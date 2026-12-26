@@ -29,6 +29,9 @@ dist/
 *.sqlite
 *.sqlite3
 *.log
+*.rdb
+*.aof
+appendonlydir/
 
 # IDE and OS files
 .DS_Store

@@ -13,8 +13,7 @@ from app.main import app
 from app.models.flag import Flag
 from app.models.flag_version import FlagVersion
 from app.models.targeting_rule import TargetingRule
-from app.models.user_group_membership import UserGroupMembership
-from app.services import evaluation_engine
+from app.services import auth_rate_limit, evaluation_engine
 from app.services.rollout_service import is_user_in_rollout
 
 
@@ -36,6 +35,7 @@ def api(monkeypatch):
     cache = fakeredis.FakeRedis(server=fakeredis.FakeServer(), decode_responses=True)
     monkeypatch.setattr(evaluation_engine, "redis_client", cache)
     monkeypatch.setattr(flag_routes, "redis_client", cache)
+    monkeypatch.setattr(auth_rate_limit, "redis_client", cache)
 
     def test_db():
         with sessions() as db:
@@ -116,8 +116,6 @@ def test_cached_flag_reevaluates_context_without_sql(api):
     flag_id = create_flag(client, create_environment(client))
     create_rule(client, flag_id, "country", "India")
     create_rule(client, flag_id, "group_name", "vip")
-    with sessions.begin() as db:
-        db.add(UserGroupMembership(user_id="member", group_name="vip"))
 
     assert evaluate(client, {"user_id": "42", "country": "India"})["enabled"] is True
     assert cache.get("production:dark_mode") is not None
@@ -132,7 +130,7 @@ def test_cached_flag_reevaluates_context_without_sql(api):
     event.listen(engine, "before_cursor_execute", record_query)
     try:
         assert evaluate(client, {"user_id": "42", "country": "Japan"})["enabled"] is False
-        assert evaluate(client, {"user_id": "member"})["enabled"] is True
+        assert evaluate(client, {"user_id": "member"})["enabled"] is False
         assert evaluate(client, {"user_id": "another", "groups": ["vip"]})["enabled"] is True
     finally:
         event.remove(engine, "before_cursor_execute", record_query)
@@ -592,6 +590,66 @@ def test_account_persists_and_password_change_rotates_access(api, monkeypatch):
         assert login(client, email, replacement).status_code == 200
 
 
+def test_logout_revokes_only_the_current_session(api):
+    client, _, _ = api
+    email = "phase-tests@example.com"
+    current = bearer(login(client, email))
+    other = bearer(login(client, email))
+    assert current != other
+    assert client.get("/flags", headers=current).headers["Cache-Control"] == "no-store"
+
+    response = client.post("/auth/logout", headers=current)
+    assert response.status_code == 204
+    assert client.get("/auth/me", headers=current).status_code == 401
+    assert client.get("/flags", headers=current).status_code == 401
+    assert client.get("/flags", headers=other).status_code == 200
+
+
+def test_admin_operations_require_bearer_and_api_keys_have_distinct_schemes(api):
+    import re
+
+    client, _, _ = api
+    spec = client.get("/openapi.json").json()
+    prefixes = ("/flags", "/targeting-rules", "/environments", "/audit-logs",
+                "/evaluation-analytics", "/notifications", "/evaluate/test")
+    admin_auth = {"/auth/me", "/auth/change-password", "/auth/logout"}
+    with TestClient(app) as anonymous:
+        for path, operations in spec["paths"].items():
+            if not path.startswith(prefixes) and path not in admin_auth:
+                continue
+            for method, operation in operations.items():
+                assert operation["security"] == [{"HTTPBearer": []}], (method, path)
+                endpoint = re.sub(r"\{[^}]+\}", "1", path)
+                response = anonymous.request(
+                    method.upper(), endpoint,
+                    json={} if method in {"post", "put"} else None,
+                    headers={"X-API-Key": EVALUATION_KEY, "X-Registration-Key": REGISTRATION_KEY},
+                )
+                assert response.status_code == 401, (method, path)
+    assert spec["paths"]["/evaluate"]["post"]["security"] == [{"EvaluationKey": []}]
+    assert spec["paths"]["/auth/register"]["post"]["security"] == [{"RegistrationKey": []}]
+    assert spec["components"]["securitySchemes"]["EvaluationKey"]["name"] == "X-API-Key"
+    assert spec["components"]["securitySchemes"]["RegistrationKey"]["name"] == "X-Registration-Key"
+
+
+def test_browser_cors_preflight_allows_configured_origins(api):
+    from app.main import cors_origins
+
+    client, _, _ = api
+    assert cors_origins
+    headers = {
+        "Origin": cors_origins[0],
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "content-type,x-registration-key",
+    }
+    approved = client.options("/auth/register", headers=headers)
+    assert approved.status_code == 200
+    assert approved.headers["Access-Control-Allow-Origin"] == headers["Origin"]
+    outside = client.options("/auth/register", headers={**headers, "Origin": "https://unlisted.example.invalid"})
+    assert outside.status_code == 400
+    assert "Access-Control-Allow-Origin" not in outside.headers
+
+
 def test_evaluation_requires_its_own_api_key(api):
     client, _, _ = api
     create_flag(client, create_environment(client))
@@ -645,3 +703,38 @@ def test_account_preferences_and_mutation_actors_are_per_user(api):
             "DELETE": second_actor,
             "ENVIRONMENT_DELETE": second_actor,
         }
+
+
+@pytest.mark.parametrize("path", ["/auth/login", "/auth/register"])
+def test_auth_failure_limit_returns_429_and_resets(api, monkeypatch, path):
+    client, _, _ = api
+    monkeypatch.setattr(auth_rate_limit, "time", lambda: 1200)
+    credentials = {"email": "phase-tests@example.com", "password": "wrong password"}
+    if path == "/auth/register":
+        credentials["name"] = "Operator"
+    for _ in range(auth_rate_limit.ATTEMPT_LIMIT):
+        assert client.post(path, json=credentials).status_code == 401
+
+    response = client.post(path, json=credentials)
+    assert response.status_code == 429
+    assert int(response.headers["Retry-After"]) > 0
+
+    monkeypatch.setattr(auth_rate_limit, "time", lambda: 1260)
+    assert client.post(path, json=credentials).status_code == 401
+
+
+def test_sample_evaluation_requires_jwt_and_skips_analytics(api):
+    client, _, _ = api
+    flag_id = create_flag(client, create_environment(client))
+    create_rule(client, flag_id, "country", "India")
+    payload = {"environment_name": "production", "flag_key": "dark_mode",
+               "user_context": {"country": "India"}}
+    with TestClient(app) as anonymous:
+        assert anonymous.post("/evaluate/test", json=payload,
+                              headers={"X-API-Key": EVALUATION_KEY}).status_code == 401
+    result = client.post("/evaluate/test", json=payload)
+    assert result.status_code == 200
+    assert result.json()["enabled"] is True
+    assert client.get("/evaluation-analytics").json() == []
+    assert result.json() == evaluate(client, {"country": "India"})
+    assert client.get("/evaluation-analytics").json()[0]["evaluation_count"] == 1
