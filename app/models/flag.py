@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean, Text, ForeignKey, DateTime
+from sqlalchemy import Column, Integer, String, Boolean, Text, ForeignKey, DateTime, UniqueConstraint
 from sqlalchemy.sql import func
 
 from app.database.base import Base
@@ -6,6 +6,9 @@ from app.database.base import Base
 
 class Flag(Base):
     __tablename__ = "feature_flags"
+    __table_args__ = (
+        UniqueConstraint("environment_id", "key", name="uq_feature_flags_environment_key"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
 

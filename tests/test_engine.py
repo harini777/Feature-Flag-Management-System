@@ -47,8 +47,8 @@ class TestMatchOperator:
     def test_not_in(self):
         assert _match_operator("delta", "not_in", "alpha,beta,gamma") is True
 
-    def test_unknown_operator_falls_back_to_equals(self):
-        assert _match_operator("x", "UNKNOWN", "x") is True
+    def test_unknown_operator_does_not_match(self):
+        assert _match_operator("x", "UNKNOWN", "x") is False
 
 
 # ---------------------------------------------------------------------------

@@ -1,9 +1,11 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
+
+from app.schemas.common import CacheKeyPart
 
 
 class FlagCreate(BaseModel):
     environment_id: int
-    key: str
+    key: CacheKeyPart
     type: str
     default_value: str | None = None
     enabled: bool = False
@@ -12,9 +14,16 @@ class FlagCreate(BaseModel):
 
 
 class FlagUpdate(BaseModel):
-    key: str | None = None
+    key: CacheKeyPart | None = None
     type: str | None = None
     default_value: str | None = None
     enabled: bool | None = None
     description: str | None = None
     owner_team: str | None = None
+
+    @field_validator("key", "type", "enabled", mode="before")
+    @classmethod
+    def reject_explicit_null(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("Cannot be null")
+        return value

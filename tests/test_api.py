@@ -10,6 +10,7 @@ from app.api import flag_routes
 from app.database.base import Base
 from app.database.session import get_db
 from app.main import app
+from app.models.targeting_rule import TargetingRule
 from app.models.user_group_membership import UserGroupMembership
 from app.services import evaluation_engine
 from app.services.rollout_service import is_user_in_rollout
@@ -259,3 +260,111 @@ def test_rollout_buckets_are_stable_and_expand_monotonically():
     included_at_50 = {user for user in users if is_user_in_rollout(user, "dark_mode", 50)}
     assert 2300 <= len(included_at_25) <= 2700
     assert included_at_25 < included_at_50
+
+
+@pytest.mark.parametrize("value", ["abc", "-1", "101", "10.5", 10.5, True, None])
+def test_invalid_rollout_percentage_is_rejected_on_create_and_update(api, value):
+    client, _, _ = api
+    flag_id = create_flag(client, create_environment(client))
+    payload = {"attribute": "rollout_percentage", "operator": "=", "value": value}
+
+    assert client.post("/targeting-rules", json={**payload, "flag_id": flag_id}).status_code == 422
+    rule_id = create_rule(client, flag_id, "country", "India")
+    assert client.put(f"/targeting-rules/{rule_id}", json=payload).status_code == 422
+    assert evaluate(client, {"country": "India"})["enabled"] is True
+
+
+def test_one_rollout_rule_per_flag(api):
+    client, _, _ = api
+    environment_id = create_environment(client)
+    flag_id = create_flag(client, environment_id)
+    payload = {"attribute": "rollout_percentage", "operator": "equals", "value": 100}
+    response = client.post("/targeting-rules", json={**payload, "flag_id": flag_id})
+    assert response.status_code == 201
+    rollout_id = response.json()["id"]
+    assert client.put(f"/targeting-rules/{rollout_id}", json=payload).status_code == 200
+    payload["value"] = "0"
+    assert client.post("/targeting-rules", json={**payload, "flag_id": flag_id}).status_code == 409
+
+    other_id = create_rule(client, flag_id, "country", "India")
+    assert client.put(f"/targeting-rules/{other_id}", json=payload).status_code == 409
+    assert evaluate(client, {"user_id": 42})["enabled"] is True
+
+    second_flag_id = create_flag(client, environment_id, "second")
+    assert client.post("/targeting-rules", json={**payload, "flag_id": second_flag_id}).status_code == 201
+
+
+def test_unknown_operator_is_rejected_on_create_and_update(api):
+    client, _, _ = api
+    flag_id = create_flag(client, create_environment(client))
+    payload = {"attribute": "country", "operator": "banana", "value": "India"}
+
+    assert client.post("/targeting-rules", json={**payload, "flag_id": flag_id}).status_code == 422
+    rule_id = create_rule(client, flag_id, "country", "India")
+    assert client.put(f"/targeting-rules/{rule_id}", json=payload).status_code == 422
+
+
+@pytest.mark.parametrize(("attribute", "operator", "value"), [
+    ("rollout_percentage", "=", "abc"),
+    ("country", "banana", "India"),
+])
+def test_invalid_rules_already_in_the_database_do_not_enable_flags(api, attribute, operator, value):
+    client, sessions, _ = api
+    flag_id = create_flag(client, create_environment(client))
+    with sessions.begin() as db:
+        db.add(TargetingRule(flag_id=flag_id, attribute=attribute, operator=operator, value=value))
+
+    result = evaluate(client, {"user_id": 42, "country": "India"})
+    assert result["success"] is True
+    assert result["enabled"] is False
+
+
+def test_duplicate_flag_keys_return_conflict_within_an_environment(api):
+    client, _, _ = api
+    environment_id = create_environment(client)
+    create_flag(client, environment_id)
+    assert client.post("/flags", json={
+        "environment_id": environment_id, "key": "dark_mode", "type": "boolean",
+    }).status_code == 409
+
+    second_flag_id = create_flag(client, environment_id, "second")
+    assert client.put(f"/flags/{second_flag_id}", json={"key": "dark_mode"}).status_code == 409
+    assert evaluate(client, key="second")["success"] is True
+    create_flag(client, create_environment(client, "staging"))
+
+
+def test_duplicate_environment_names_return_conflict(api):
+    client, _, _ = api
+    create_environment(client)
+    payload = {"name": "production", "description": ""}
+    assert client.post("/environments", json=payload).status_code == 409
+
+    environment_id = create_environment(client, "staging")
+    flag_id = create_flag(client, environment_id)
+    assert evaluate(client, environment="staging")["success"] is True
+    assert client.put(f"/environments/{environment_id}", json=payload).status_code == 409
+    assert client.get(f"/flags/{flag_id}").status_code == 200
+    assert evaluate(client, environment="staging")["success"] is True
+
+
+@pytest.mark.parametrize("field", ["enabled", "key", "type"])
+def test_flag_update_rejects_explicit_nulls(api, field):
+    client, _, _ = api
+    flag_id = create_flag(client, create_environment(client))
+
+    assert client.put(f"/flags/{flag_id}", json={field: None}).status_code == 422
+    assert client.put(f"/flags/{flag_id}", json={"description": None}).status_code == 200
+
+
+@pytest.mark.parametrize("name", ["", "  ", "has:delimiter"])
+def test_environment_names_and_flag_keys_reject_blank_values_and_colons(api, name):
+    client, _, _ = api
+    environment_id = create_environment(client)
+    flag_id = create_flag(client, environment_id)
+    env_payload = {"name": name, "description": ""}
+    flag_payload = {"key": name, "environment_id": environment_id, "type": "boolean"}
+
+    assert client.post("/environments", json=env_payload).status_code == 422
+    assert client.put(f"/environments/{environment_id}", json=env_payload).status_code == 422
+    assert client.post("/flags", json=flag_payload).status_code == 422
+    assert client.put(f"/flags/{flag_id}", json={"key": name}).status_code == 422

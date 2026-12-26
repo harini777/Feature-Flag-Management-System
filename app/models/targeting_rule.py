@@ -1,10 +1,19 @@
-from sqlalchemy import Column, Integer, ForeignKey, String
+from sqlalchemy import Column, ForeignKey, Index, Integer, String, text
 
 from app.database.base import Base
 
 
 class TargetingRule(Base):
     __tablename__ = "targeting_rules"
+    __table_args__ = (
+        Index(
+            "uq_targeting_rules_rollout_per_flag",
+            "flag_id",
+            unique=True,
+            postgresql_where=text("attribute = 'rollout_percentage'"),
+            sqlite_where=text("attribute = 'rollout_percentage'"),
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
 

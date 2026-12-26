@@ -9,7 +9,7 @@ from app.models.environment import Environment
 from app.models.flag import Flag
 from app.models.targeting_rule import TargetingRule
 from app.models.user_group_membership import UserGroupMembership
-from app.services.rollout_service import is_user_in_rollout
+from app.services.rollout_service import is_user_in_rollout, parse_rollout_percentage
 
 
 logger = logging.getLogger(__name__)
@@ -78,9 +78,7 @@ def _match_operator(
         return attribute_value in [v.strip() for v in rule_value.split(",")]
     elif op == "not_in":
         return attribute_value not in [v.strip() for v in rule_value.split(",")]
-    else:
-        # Unknown operator – default to exact match
-        return attribute_value == rule_value
+    return False
 
 
 def _get_group_memberships(rules: list[TargetingRule], db: Session) -> dict[str, list[str]]:
@@ -212,7 +210,11 @@ def _decide(snapshot: dict, user_context: dict) -> tuple[bool, str]:
                 return True, f"Matched attribute rule ({attribute} {operator} {value})"
 
     if rollout is not None:
-        if user_id is not None and is_user_in_rollout(user_id, snapshot["flag"], int(rollout)):
+        try:
+            percentage = parse_rollout_percentage(rollout)
+        except ValueError:
+            return False, "Invalid rollout percentage"
+        if user_id is not None and is_user_in_rollout(user_id, snapshot["flag"], percentage):
             return True, "Matched percentage rollout"
         return False, "User not in rollout percentage"
 

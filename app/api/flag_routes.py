@@ -1,9 +1,11 @@
 import json
 import logging
+from sqlite3 import SQLITE_CONSTRAINT_UNIQUE
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from redis.exceptions import RedisError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.cache.redis_client import redis_client
@@ -119,6 +121,19 @@ def create_audit_log(
     db.add(audit_log)
 
 
+def _flush_or_conflict(db: Session, detail: str):
+    try:
+        db.flush()
+    except IntegrityError as error:
+        db.rollback()
+        if (
+            getattr(error.orig, "pgcode", None) == "23505"
+            or getattr(error.orig, "sqlite_errorcode", None) == SQLITE_CONSTRAINT_UNIQUE
+        ):
+            raise HTTPException(status_code=409, detail=detail) from error
+        raise
+
+
 def _get_flag_version_number(db: Session, flag_id: int) -> int:
     """Return the next version number for a flag."""
     latest = (
@@ -213,7 +228,7 @@ def create_flag(
     )
 
     db.add(flag)
-    db.flush()
+    _flush_or_conflict(db, "Flag key already exists in this environment")
 
     create_audit_log(
         db=db,
@@ -259,7 +274,7 @@ def update_flag(
     for field, value in update_data.items():
         setattr(flag, field, value)
 
-    db.flush()
+    _flush_or_conflict(db, "Flag key already exists in this environment")
 
     new_enabled_value = str(flag.enabled).lower()
 
@@ -394,22 +409,15 @@ def create_targeting_rule(
     if flag is None:
         raise HTTPException(status_code=404, detail="Feature flag not found")
 
-    # Normalise operator so backend stores canonical form
-    operator = request.operator.strip()
-    if operator.lower() == "equals":
-        operator = "="
-    elif operator.lower() == "not_equals":
-        operator = "!="
-
     rule = TargetingRule(
         flag_id=request.flag_id,
         attribute=request.attribute,
-        operator=operator,
+        operator=request.operator,
         value=request.value
     )
 
     db.add(rule)
-    db.flush()
+    _flush_or_conflict(db, "This flag already has a percentage rollout rule")
 
     environment = (
         db.query(Environment)
@@ -454,16 +462,10 @@ def update_targeting_rule(
 
     previous_state = serialize_targeting_rule(rule)
 
-    # Normalise operator
-    operator = request.operator.strip()
-    if operator.lower() == "equals":
-        operator = "="
-    elif operator.lower() == "not_equals":
-        operator = "!="
-
     rule.attribute = request.attribute
-    rule.operator = operator
+    rule.operator = request.operator
     rule.value = request.value
+    _flush_or_conflict(db, "This flag already has a percentage rollout rule")
 
     flag = db.query(Flag).filter(Flag.id == rule.flag_id).first()
     environment = None
@@ -581,6 +583,7 @@ def create_environment(
     )
 
     db.add(environment)
+    _flush_or_conflict(db, "Environment name already exists")
     db.commit()
     db.refresh(environment)
 
@@ -612,6 +615,7 @@ def update_environment(
     environment.name = request.name
     environment.description = request.description
 
+    _flush_or_conflict(db, "Environment name already exists")
     db.commit()
     invalidate_flag_cache(old_name, *flag_keys)
     invalidate_flag_cache(request.name, *flag_keys)
