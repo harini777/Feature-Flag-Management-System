@@ -1,7 +1,9 @@
 import json
+import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
+from redis.exceptions import RedisError
 from sqlalchemy.orm import Session
 
 from app.cache.redis_client import redis_client
@@ -15,9 +17,10 @@ from app.schemas.environments import EnvironmentCreate, EnvironmentUpdate
 from app.schemas.feat_flag import FlagCreate, FlagUpdate
 from app.schemas.evaluation import EvaluationRequest
 from app.schemas.target import TargetingRuleCreate, TargetingRuleUpdate
-from app.services.evaluation_engine import evaluate_flag
+from app.services.evaluation_engine import evaluate_flag, invalidate_flag_cache
 
 router = APIRouter(tags=["Feature Flags"])
+logger = logging.getLogger(__name__)
 
 notification_preferences = {
     "flag_changes": True
@@ -116,19 +119,6 @@ def create_audit_log(
     db.add(audit_log)
 
 
-def invalidate_flag_cache(environment_name: str | None, flag_key: str):
-    if not environment_name:
-        return
-
-    cache_pattern = f"{environment_name}:{flag_key}:*"
-
-    try:
-        for cache_key in redis_client.scan_iter(cache_pattern):
-            redis_client.delete(cache_key)
-    except Exception:
-        pass
-
-
 def _get_flag_version_number(db: Session, flag_id: int) -> int:
     """Return the next version number for a flag."""
     latest = (
@@ -175,8 +165,8 @@ def _increment_evaluation_count(flag_key: str):
         redis_client.incr(key)
         # Keep analytics for 7 days
         redis_client.expire(key, 7 * 24 * 3600)
-    except Exception:
-        pass
+    except RedisError:
+        logger.warning("Could not record evaluation analytics in Redis", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -235,7 +225,9 @@ def create_flag(
         }
     )
 
+    environment_name = environment.name
     db.commit()
+    invalidate_flag_cache(environment_name, request.key)
     db.refresh(flag)
 
     return serialize_flag(flag)
@@ -292,18 +284,10 @@ def update_flag(
         }
     )
 
+    environment_name = environment.name if environment else None
+    flag_key = flag.key
     db.commit()
-
-    # Invalidate cache for old key and new key (in case key was renamed)
-    invalidate_flag_cache(
-        environment.name if environment else None,
-        previous_flag_key
-    )
-    if flag.key != previous_flag_key:
-        invalidate_flag_cache(
-            environment.name if environment else None,
-            flag.key
-        )
+    invalidate_flag_cache(environment_name, previous_flag_key, flag_key)
 
     db.refresh(flag)
 
@@ -618,10 +602,19 @@ def update_environment(
     if environment is None:
         raise HTTPException(status_code=404, detail="Environment not found")
 
+    old_name = environment.name
+    flag_keys = []
+    if old_name != request.name:
+        flag_keys = [
+            key for (key,) in db.query(Flag.key).filter(Flag.environment_id == environment_id)
+        ]
+
     environment.name = request.name
     environment.description = request.description
 
     db.commit()
+    invalidate_flag_cache(old_name, *flag_keys)
+    invalidate_flag_cache(request.name, *flag_keys)
     db.refresh(environment)
 
     return serialize_environment(environment)
@@ -641,15 +634,20 @@ def delete_environment(
     if environment is None:
         raise HTTPException(status_code=404, detail="Environment not found")
 
+    environment_name = environment.name
     # Delete all flags (and their targeting rules + versions) in this environment
     flags = db.query(Flag).filter(Flag.environment_id == environment_id).all()
+    flag_keys = [flag.key for flag in flags]
     for flag in flags:
         db.query(TargetingRule).filter(TargetingRule.flag_id == flag.id).delete()
         db.query(FlagVersion).filter(FlagVersion.flag_id == flag.id).delete()
         db.delete(flag)
 
+    # Send flag deletes before deleting their parent environment.
+    db.flush()
     db.delete(environment)
     db.commit()
+    invalidate_flag_cache(environment_name, *flag_keys)
 
     return {"message": "Environment deleted successfully"}
 
@@ -709,9 +707,8 @@ def get_evaluation_analytics(db: Session = Depends(get_db)):
                 "evaluation_count": count,
                 "evaluation_date": eval_date
             })
-    except Exception:
-        # Redis unavailable – return empty list rather than crashing
-        pass
+    except (RedisError, ValueError):
+        logger.warning("Could not read evaluation analytics from Redis", exc_info=True)
 
     return records
 

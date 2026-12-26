@@ -1,36 +1,43 @@
+import json
+import logging
+
+from redis.exceptions import RedisError, WatchError
 from sqlalchemy.orm import Session
 
+from app.cache.redis_client import redis_client
 from app.models.environment import Environment
 from app.models.flag import Flag
 from app.models.targeting_rule import TargetingRule
 from app.models.user_group_membership import UserGroupMembership
-
-from app.cache.redis_client import redis_client
 from app.services.rollout_service import is_user_in_rollout
 
 
-# ---------------------------------------------------------------------------
-# CACHE HELPERS
-# ---------------------------------------------------------------------------
+logger = logging.getLogger(__name__)
+CACHE_TTL = 60
 
-def _cache_get(cache_key: str):
+
+def _cache_key(environment_name: str, flag_key: str) -> str:
+    # Escape the delimiter in names and keys already stored in the database.
+    return ":".join(
+        part.replace("%", "%25").replace(":", "%3A")
+        for part in (environment_name, flag_key)
+    )
+
+
+def invalidate_flag_cache(environment_name: str | None, *flag_keys: str):
+    if environment_name is None or not flag_keys:
+        return
+
+    keys = [_cache_key(environment_name, key) for key in flag_keys]
     try:
-        return redis_client.get(cache_key)
-    except Exception:
-        return None
+        with redis_client.pipeline() as transaction:
+            # Mark keys as modified even when absent, so in-flight fills abort.
+            transaction.mset(dict.fromkeys(keys, ""))
+            transaction.delete(*keys)
+            transaction.execute()
+    except RedisError:
+        logger.warning("Could not invalidate flag evaluation cache", exc_info=True)
 
-
-def _cache_set(cache_key: str, value: str, ttl: int = 60):
-    """Cache with a 60-second TTL so stale data is not served indefinitely."""
-    try:
-        redis_client.set(cache_key, value, ex=ttl)
-    except Exception:
-        pass
-
-
-# ---------------------------------------------------------------------------
-# OPERATOR EVALUATION
-# ---------------------------------------------------------------------------
 
 def _match_operator(
     attribute_value: str,
@@ -76,249 +83,162 @@ def _match_operator(
         return attribute_value == rule_value
 
 
-# ---------------------------------------------------------------------------
-# MAIN EVALUATION FUNCTION
-# ---------------------------------------------------------------------------
+def _get_group_memberships(rules: list[TargetingRule], db: Session) -> dict[str, list[str]]:
+    group_rules = [rule for rule in rules if rule.attribute == "group_name"]
+    if not group_rules:
+        return {}
+
+    # Include matching database memberships so cache hits need no SQL queries.
+    groups_by_user = {}
+    memberships = db.query(UserGroupMembership).yield_per(1000)
+    for membership in memberships:
+        if any(
+            _match_operator(membership.group_name, rule.operator, rule.value)
+            for rule in group_rules
+        ):
+            groups_by_user.setdefault(membership.user_id, []).append(membership.group_name)
+    return groups_by_user
+
+
+def _load_flag_snapshot(db: Session, flag_key: str, environment_name: str) -> dict:
+    environment = db.query(Environment).filter(Environment.name == environment_name).first()
+    if environment is None:
+        return {"success": False, "message": "Environment not found"}
+
+    flag = (
+        db.query(Flag)
+        .filter(Flag.key == flag_key, Flag.environment_id == environment.id)
+        .first()
+    )
+    if flag is None:
+        return {"success": False, "message": "Feature flag not found"}
+
+    rules = []
+    if flag.enabled:
+        rules = (
+            db.query(TargetingRule)
+            .filter(TargetingRule.flag_id == flag.id)
+            .order_by(TargetingRule.id)
+            .all()
+        )
+
+    return {
+        "success": True,
+        "environment": environment.name,
+        "flag": flag.key,
+        "type": flag.type,
+        "enabled": bool(flag.enabled),
+        "value": flag.default_value,
+        "rules": [
+            {"attribute": rule.attribute, "operator": rule.operator, "value": rule.value}
+            for rule in rules
+        ],
+        "groups_by_user": _get_group_memberships(rules, db),
+    }
+
+
+def _read_cached_snapshot(cache, key: str) -> dict | None:
+    raw = cache.get(key)
+    if raw is None:
+        return None
+
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        logger.warning("Could not decode flag evaluation cache", exc_info=True)
+        return None
+
+
+def _get_flag_snapshot(db: Session, flag_key: str, environment_name: str) -> dict:
+    key = _cache_key(environment_name, flag_key)
+    snapshot = None
+    try:
+        cached = _read_cached_snapshot(redis_client, key)
+        if cached is not None:
+            return cached
+
+        with redis_client.pipeline() as transaction:
+            transaction.watch(key)
+            cached = _read_cached_snapshot(transaction, key)
+            if cached is not None:
+                return cached
+
+            snapshot = _load_flag_snapshot(db, flag_key, environment_name)
+            if snapshot["success"]:
+                transaction.multi()
+                transaction.set(key, json.dumps(snapshot), ex=CACHE_TTL)
+                transaction.execute()
+    except WatchError as error:
+        if error.__context__ is not None:
+            logger.warning("Lost Redis connection during flag evaluation", exc_info=True)
+    except RedisError:
+        logger.warning("Could not access flag evaluation cache", exc_info=True)
+
+    if snapshot is None:
+        return _load_flag_snapshot(db, flag_key, environment_name)
+    return snapshot
+
+
+def _decide(snapshot: dict, user_context: dict) -> tuple[bool, str]:
+    if not snapshot["enabled"]:
+        return False, "Flag is disabled"
+
+    rules = snapshot["rules"]
+    user_id = user_context.get("user_id")
+    if user_id is not None:
+        user_id = str(user_id)
+
+    groups = set(snapshot["groups_by_user"].get(user_id, ()))
+    context_groups = user_context.get("groups")
+    if isinstance(context_groups, list):
+        groups.update(str(group) for group in context_groups)
+
+    rollout = None
+    for rule in rules:
+        attribute, operator, value = rule["attribute"], rule["operator"], rule["value"]
+        if attribute == "rollout_percentage":
+            if rollout is None:
+                rollout = value
+        elif attribute == "user_id":
+            if user_id is not None and _match_operator(user_id, operator, value):
+                return True, "Flag is enabled for this user (user_id rule)"
+        elif attribute == "group_name":
+            for group in groups:
+                if _match_operator(group, operator, value):
+                    return True, f"Matched group targeting rule (group: {group})"
+        elif attribute != "groups":
+            context_value = user_context.get(attribute)
+            if context_value is not None and _match_operator(str(context_value), operator, value):
+                return True, f"Matched attribute rule ({attribute} {operator} {value})"
+
+    if rollout is not None:
+        if user_id is not None and is_user_in_rollout(user_id, snapshot["flag"], int(rollout)):
+            return True, "Matched percentage rollout"
+        return False, "User not in rollout percentage"
+
+    if rules:
+        return False, "No targeting rule matched"
+    return True, "Flag enabled (default state)"
+
 
 def evaluate_flag(
     db: Session,
     flag_key: str,
     environment_name: str,
-    user_context: dict | None = None
-):
-    # ------------------------------------------------------------------
-    # 1. Resolve environment
-    # ------------------------------------------------------------------
-    environment = (
-        db.query(Environment)
-        .filter(Environment.name == environment_name)
-        .first()
-    )
+    user_context: dict | None = None,
+) -> dict:
+    snapshot = _get_flag_snapshot(db, flag_key, environment_name)
+    if not snapshot["success"]:
+        return snapshot
 
-    if environment is None:
-        return {
-            "success": False,
-            "message": "Environment not found"
-        }
-
-    # ------------------------------------------------------------------
-    # 2. Resolve flag
-    # ------------------------------------------------------------------
-    flag = (
-        db.query(Flag)
-        .filter(
-            Flag.key == flag_key,
-            Flag.environment_id == environment.id
-        )
-        .first()
-    )
-
-    if flag is None:
-        return {
-            "success": False,
-            "message": "Feature flag not found"
-        }
-
-    # ------------------------------------------------------------------
-    # 3. If the flag is globally disabled, short-circuit immediately.
-    #    No targeting rule can override a disabled flag.
-    # ------------------------------------------------------------------
-    if not flag.enabled:
-        return {
-            "success": True,
-            "message": "Flag is disabled",
-            "environment": environment.name,
-            "flag": flag.key,
-            "type": flag.type,
-            "enabled": False,
-            "value": flag.default_value,
-            "user_context": user_context
-        }
-
-    # ------------------------------------------------------------------
-    # 4. Build cache key
-    # ------------------------------------------------------------------
-    user_id = (
-        str(user_context.get("user_id"))
-        if user_context and user_context.get("user_id") is not None
-        else "anonymous"
-    )
-
-    cache_key = f"{environment.name}:{flag.key}:{user_id}"
-
-    # ------------------------------------------------------------------
-    # 5. Redis cache check
-    # ------------------------------------------------------------------
-    cached_value = _cache_get(cache_key)
-
-    if cached_value is not None:
-        enabled_from_cache = cached_value == "true"
-        return {
-            "success": True,
-            "message": "Returned from redis cache",
-            "environment": environment.name,
-            "flag": flag.key,
-            "type": flag.type,
-            "enabled": enabled_from_cache,
-            "value": flag.default_value,
-            "user_context": user_context
-        }
-
-    # ------------------------------------------------------------------
-    # 6. Load all targeting rules for this flag
-    # ------------------------------------------------------------------
-    all_rules = (
-        db.query(TargetingRule)
-        .filter(TargetingRule.flag_id == flag.id)
-        .all()
-    )
-
-    # ------------------------------------------------------------------
-    # 7. Percentage-rollout rule (evaluated first so it can gate access
-    #    even when the flag is globally enabled)
-    # ------------------------------------------------------------------
-    rollout_rule = next(
-        (r for r in all_rules if r.attribute == "rollout_percentage"),
-        None
-    )
-
-    if rollout_rule:
-        rollout_percentage = int(rollout_rule.value)
-
-        if user_context and user_context.get("user_id") is not None:
-            in_rollout = is_user_in_rollout(
-                user_id=str(user_context["user_id"]),
-                flag_key=flag.key,
-                rollout_percentage=rollout_percentage
-            )
-        else:
-            # No user_id → deny deterministically
-            in_rollout = False
-
-        result_enabled = in_rollout
-        _cache_set(cache_key, "true" if result_enabled else "false")
-
-        return {
-            "success": True,
-            "message": (
-                "Matched percentage rollout"
-                if in_rollout
-                else "User not in rollout percentage"
-            ),
-            "environment": environment.name,
-            "flag": flag.key,
-            "type": flag.type,
-            "enabled": result_enabled,
-            "value": flag.default_value,
-            "user_context": user_context
-        }
-
-    # ------------------------------------------------------------------
-    # 8. User-ID targeting rule  (attribute == "user_id")
-    # ------------------------------------------------------------------
-    if user_context and user_context.get("user_id") is not None:
-        uid = str(user_context["user_id"])
-
-        for rule in all_rules:
-            if rule.attribute == "user_id":
-                if _match_operator(uid, rule.operator, rule.value):
-                    _cache_set(cache_key, "true")
-                    return {
-                        "success": True,
-                        "message": "Flag is enabled for this user (user_id rule)",
-                        "environment": environment.name,
-                        "flag": flag.key,
-                        "type": flag.type,
-                        "enabled": True,
-                        "value": flag.default_value,
-                        "user_context": user_context
-                    }
-
-    # ------------------------------------------------------------------
-    # 9. Group targeting
-    #    • Check groups passed directly in user_context["groups"]
-    #    • Also fall back to UserGroupMembership table
-    # ------------------------------------------------------------------
-    if user_context:
-        uid = str(user_context.get("user_id", ""))
-
-        # Collect candidate group names
-        candidate_groups = set()
-
-        # Groups provided directly in the request context
-        context_groups = user_context.get("groups", [])
-        if isinstance(context_groups, list):
-            candidate_groups.update(str(g) for g in context_groups)
-
-        # Groups from the UserGroupMembership table
-        if uid:
-            db_memberships = (
-                db.query(UserGroupMembership)
-                .filter(UserGroupMembership.user_id == uid)
-                .all()
-            )
-            for m in db_memberships:
-                candidate_groups.add(m.group_name)
-
-        # Evaluate group rules against candidate groups
-        for group_name in candidate_groups:
-            for rule in all_rules:
-                if rule.attribute == "group_name":
-                    if _match_operator(group_name, rule.operator, rule.value):
-                        _cache_set(cache_key, "true")
-                        return {
-                            "success": True,
-                            "message": f"Matched group targeting rule (group: {group_name})",
-                            "environment": environment.name,
-                            "flag": flag.key,
-                            "type": flag.type,
-                            "enabled": True,
-                            "value": flag.default_value,
-                            "user_context": user_context
-                        }
-
-    # ------------------------------------------------------------------
-    # 10. Generic user-attribute targeting
-    #     Evaluate any remaining rules against arbitrary user_context keys
-    # ------------------------------------------------------------------
-    if user_context:
-        non_system_attributes = {
-            "user_id", "groups", "group_name", "rollout_percentage"
-        }
-        generic_rules = [
-            r for r in all_rules
-            if r.attribute not in non_system_attributes
-        ]
-
-        for rule in generic_rules:
-            ctx_value = user_context.get(rule.attribute)
-            if ctx_value is not None:
-                if _match_operator(str(ctx_value), rule.operator, rule.value):
-                    _cache_set(cache_key, "true")
-                    return {
-                        "success": True,
-                        "message": f"Matched attribute rule ({rule.attribute} {rule.operator} {rule.value})",
-                        "environment": environment.name,
-                        "flag": flag.key,
-                        "type": flag.type,
-                        "enabled": True,
-                        "value": flag.default_value,
-                        "user_context": user_context
-                    }
-
-    # ------------------------------------------------------------------
-    # 11. Default flag state (flag.enabled is True – reached here meaning
-    #     no targeting rule restricted access; serve the flag as enabled)
-    # ------------------------------------------------------------------
-    _cache_set(cache_key, "true")
-
+    enabled, message = _decide(snapshot, user_context or {})
     return {
         "success": True,
-        "message": "Flag enabled (default state)",
-        "environment": environment.name,
-        "flag": flag.key,
-        "type": flag.type,
-        "enabled": flag.enabled,
-        "value": flag.default_value,
-        "user_context": user_context
+        "message": message,
+        "environment": snapshot["environment"],
+        "flag": snapshot["flag"],
+        "type": snapshot["type"],
+        "enabled": enabled,
+        "value": snapshot["value"],
+        "user_context": user_context,
     }

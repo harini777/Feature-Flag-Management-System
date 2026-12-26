@@ -4,8 +4,10 @@ Unit tests for the flag evaluation engine.
 Run with:
     PYTHONPATH=. ./venv/bin/pytest tests/ -v
 """
+from unittest.mock import MagicMock
+
+import fakeredis
 import pytest
-from unittest.mock import MagicMock, patch
 
 from app.services.evaluation_engine import evaluate_flag, _match_operator
 
@@ -92,12 +94,9 @@ def _make_db_mock(
         elif model is Flag:
             q.filter.return_value.first.return_value = flag
         elif model is TargetingRule:
-            q.filter.return_value.all.return_value = rules
-            q.filter.return_value.first.return_value = (
-                rules[0] if rules else None
-            )
+            q.filter.return_value.order_by.return_value.all.return_value = rules
         elif model is UserGroupMembership:
-            q.filter.return_value.all.return_value = []
+            q.yield_per.return_value = []
         else:
             q.filter.return_value.all.return_value = []
             q.filter.return_value.first.return_value = None
@@ -107,11 +106,14 @@ def _make_db_mock(
     return db
 
 
-@patch("app.services.evaluation_engine._cache_get", return_value=None)
-@patch("app.services.evaluation_engine._cache_set")
 class TestEvaluationEngine:
+    @pytest.fixture(autouse=True)
+    def cache(self, monkeypatch):
+        with fakeredis.FakeRedis(decode_responses=True) as cache:
+            monkeypatch.setattr("app.services.evaluation_engine.redis_client", cache)
+            yield
 
-    def test_environment_not_found(self, mock_set, mock_get):
+    def test_environment_not_found(self):
         db = MagicMock()
         db.query.return_value.filter.return_value.first.return_value = None
 
@@ -120,7 +122,7 @@ class TestEvaluationEngine:
         assert result["success"] is False
         assert "Environment not found" in result["message"]
 
-    def test_flag_not_found(self, mock_set, mock_get):
+    def test_flag_not_found(self):
         from app.models.environment import Environment
         from app.models.flag import Flag
 
@@ -145,7 +147,7 @@ class TestEvaluationEngine:
         assert result["success"] is False
         assert "not found" in result["message"].lower()
 
-    def test_disabled_flag_returns_false(self, mock_set, mock_get):
+    def test_disabled_flag_returns_false(self):
         db = _make_db_mock(flag_enabled=False)
 
         result = evaluate_flag(db, "dark_mode", "production")
@@ -153,7 +155,7 @@ class TestEvaluationEngine:
         assert result["success"] is True
         assert result["enabled"] is False
 
-    def test_enabled_flag_no_rules_returns_true(self, mock_set, mock_get):
+    def test_enabled_flag_no_rules_returns_true(self):
         db = _make_db_mock(flag_enabled=True, rules=[])
 
         result = evaluate_flag(
@@ -164,7 +166,7 @@ class TestEvaluationEngine:
         assert result["success"] is True
         assert result["enabled"] is True
 
-    def test_user_id_targeting_rule_match(self, mock_set, mock_get):
+    def test_user_id_targeting_rule_match(self):
         from app.models.targeting_rule import TargetingRule
 
         rule = MagicMock(spec=TargetingRule)
@@ -183,7 +185,7 @@ class TestEvaluationEngine:
         assert result["enabled"] is True
         assert "user_id" in result["message"]
 
-    def test_user_id_targeting_rule_no_match(self, mock_set, mock_get):
+    def test_user_id_targeting_rule_no_match(self):
         from app.models.targeting_rule import TargetingRule
 
         rule = MagicMock(spec=TargetingRule)
@@ -198,11 +200,10 @@ class TestEvaluationEngine:
             user_context={"user_id": 101}
         )
 
-        # No rule matched, but flag is enabled → default state (True)
         assert result["success"] is True
-        assert result["enabled"] is True
+        assert result["enabled"] is False
 
-    def test_group_targeting_from_context(self, mock_set, mock_get):
+    def test_group_targeting_from_context(self):
         from app.models.targeting_rule import TargetingRule
 
         rule = MagicMock(spec=TargetingRule)
@@ -221,7 +222,7 @@ class TestEvaluationEngine:
         assert result["enabled"] is True
         assert "group" in result["message"].lower()
 
-    def test_generic_attribute_targeting(self, mock_set, mock_get):
+    def test_generic_attribute_targeting(self):
         from app.models.targeting_rule import TargetingRule
 
         rule = MagicMock(spec=TargetingRule)
@@ -240,7 +241,7 @@ class TestEvaluationEngine:
         assert result["enabled"] is True
         assert "country" in result["message"]
 
-    def test_percentage_rollout_gating(self, mock_set, mock_get):
+    def test_percentage_rollout_gating(self):
         from app.models.targeting_rule import TargetingRule
 
         rule = MagicMock(spec=TargetingRule)
@@ -258,7 +259,7 @@ class TestEvaluationEngine:
         assert result["success"] is True
         assert result["enabled"] is False  # Not in the 0% rollout
 
-    def test_percentage_rollout_full(self, mock_set, mock_get):
+    def test_percentage_rollout_full(self):
         from app.models.targeting_rule import TargetingRule
 
         rule = MagicMock(spec=TargetingRule)
@@ -276,22 +277,18 @@ class TestEvaluationEngine:
         assert result["success"] is True
         assert result["enabled"] is True
 
-    def test_cache_hit_returns_early(self, mock_set, mock_get):
-        # Override mock_get to simulate a cache hit
-        mock_get.return_value = "true"
+    def test_disabled_flag_cache_hit_skips_database(self):
+        db = _make_db_mock(flag_enabled=False)
+        assert evaluate_flag(db, "dark_mode", "production")["enabled"] is False
+        db.reset_mock()
 
-        db = _make_db_mock(flag_enabled=True, rules=[])
-
-        result = evaluate_flag(
-            db, "dark_mode", "production",
-            user_context={"user_id": 101}
-        )
+        result = evaluate_flag(db, "dark_mode", "production")
 
         assert result["success"] is True
-        assert result["enabled"] is True
-        assert "cache" in result["message"].lower()
+        assert result["enabled"] is False
+        db.query.assert_not_called()
 
-    def test_empty_user_context(self, mock_set, mock_get):
+    def test_empty_user_context(self):
         db = _make_db_mock(flag_enabled=True, rules=[])
 
         result = evaluate_flag(
