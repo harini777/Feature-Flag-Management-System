@@ -1,335 +1,53 @@
-import { Link } from "react-router-dom";
-import "./landing.css";
+import { Brand, Button, Icon, ThemePicker } from "../components/ConsoleUI";
+import FlagTester from "../components/FlagTester";
 
-function Landing() {
-  return (
-    <div className="landing-page">
+const features = [
+  ["sliders", "Roll out at your pace", "Open a release to a small percentage of users, then widen access when you’re ready."],
+  ["bullseye", "Know who gets access", "Target users, groups, and attributes. Test a decision before changing production."],
+  ["clock-rotate-left", "Restore a previous version", "See who changed a flag, compare versions, and restore its earlier rules."],
+];
 
-      {/* Background effects */}
-      <div className="bg-grid"></div>
-      <div className="glow glow-one"></div>
-      <div className="glow glow-two"></div>
-
-      {/* =========================
-          NAVIGATION
-      ========================== */}
-      <nav className="landing-nav">
-
-        <div className="brand">
-          <div className="brand-icon">⚡</div>
-          <span>FeatureFlow</span>
-        </div>
-
-        <div className="nav-links">
-          <a href="#features">Features</a>
-          <a href="#about">About</a>
-
-          <Link to="/login" className="nav-login">
-            Login
-          </Link>
-
-          <Link to="/register" className="nav-register">
-            Register
-          </Link>
-        </div>
-
+export default function Landing() {
+  const signedIn = Boolean(localStorage.getItem("token"));
+  return <div className="landing-shell">
+    <header className="landing-nav">
+      <Brand />
+      <nav aria-label="Main">
+        <a className="landing-nav-link" href="#demo">Interactive demo</a>
+        <ThemePicker />
+        {signedIn ? <Button variant="primary" to="/flags">Open workspace</Button>
+          : <Button variant="secondary" to="/login">Sign in</Button>}
       </nav>
+    </header>
 
-      {/* =========================
-          HERO SECTION
-      ========================== */}
-      <main className="hero-section">
-
-        <div className="hero-content">
-
-          <div className="hero-badge">
-            <span className="status-dot"></span>
-            Release Management Platform
+    <main>
+      <section className="landing-hero">
+        <div className="landing-intro">
+          <h1>Release<br /><em>on your terms.</em></h1>
+          <p>Decide who sees a feature, when it goes live, and how to roll it back. All from one workspace.</p>
+          <div className="landing-actions">
+            <Button to={signedIn ? "/flags" : "/register"} variant="primary">
+              {signedIn ? "Open workspace" : "Create account"}<Icon name="arrow-right" />
+            </Button>
+            <a href="#demo" className="landing-demo-link">Try the demo <Icon name="arrow-right" /></a>
           </div>
-
-          <h1>
-            Ship Features
-            <span>With Confidence.</span>
-          </h1>
-
-          <p className="hero-description">
-            Manage feature flags, control releases, target users,
-            and monitor every change from one powerful platform.
-          </p>
-
-          <div className="hero-buttons">
-
-            <Link to="/register" className="primary-btn">
-              Get Started
-              <span>→</span>
-            </Link>
-
-            <a href="#features" className="secondary-btn">
-              Explore Features
-            </a>
-
-          </div>
-
-          {/* Statistics */}
-          <div className="hero-stats">
-
-            <div>
-              <strong>100%</strong>
-              <span>Release Control</span>
-            </div>
-
-            <div className="stat-divider"></div>
-
-            <div>
-              <strong>Real-time</strong>
-              <span>Flag Evaluation</span>
-            </div>
-
-            <div className="stat-divider"></div>
-
-            <div>
-              <strong>Secure</strong>
-              <span>Audit Tracking</span>
-            </div>
-
-          </div>
-
         </div>
-
-        {/* =========================
-            RIGHT SIDE VISUAL
-        ========================== */}
-        <div className="hero-visual">
-
-          <div className="visual-card main-card">
-
-            <div className="card-header">
-
-              <div>
-                <span className="small-label">
-                  FEATURE FLAG
-                </span>
-
-                <h3>New Dashboard</h3>
-              </div>
-
-              <span className="active-badge">
-                ● Active
-              </span>
-
-            </div>
-
-            <div className="rollout-section">
-
-              <div className="rollout-header">
-                <span>Production Rollout</span>
-                <strong>75%</strong>
-              </div>
-
-              <div className="progress-bar">
-                <div className="progress-fill"></div>
-              </div>
-
-            </div>
-
-            <div className="environment-row">
-
-              <div className="environment">
-                <span className="env-dot production"></span>
-                Production
-              </div>
-
-              <div className="environment">
-                <span className="env-dot staging"></span>
-                Staging
-              </div>
-
-              <div className="environment">
-                <span className="env-dot development"></span>
-                Development
-              </div>
-
-            </div>
-
-          </div>
-
-          {/* Floating audit card */}
-          <div className="floating-card audit-card">
-
-            <div className="floating-icon">
-              ✓
-            </div>
-
-            <div>
-              <span>Audit Log</span>
-              <strong>Change Recorded</strong>
-            </div>
-
-          </div>
-
-          {/* Floating targeting card */}
-          <div className="floating-card targeting-card">
-
-            <div className="floating-icon target-icon">
-              ◎
-            </div>
-
-            <div>
-              <span>Targeting</span>
-              <strong>Users Selected</strong>
-            </div>
-
-          </div>
-
+        <div id="demo" className="demo-stage">
+          <FlagTester demo />
         </div>
-
-      </main>
-
-      {/* =========================
-          FEATURES SECTION
-      ========================== */}
-      <section id="features" className="features-section">
-
-        <div className="section-heading">
-
-          <span>POWERFUL FEATURES</span>
-
-          <h2>
-            Everything you need to control releases
-          </h2>
-
-          <p>
-            Build, release, monitor, and manage application
-            features without redeploying your application.
-          </p>
-
-        </div>
-
-        <div className="feature-grid">
-
-          <div className="feature-card">
-
-            <div className="feature-icon">
-              ⚙
-            </div>
-
-            <h3>Feature Flags</h3>
-
-            <p>
-              Create and manage application features with
-              simple enable and disable controls.
-            </p>
-
-          </div>
-
-          <div className="feature-card">
-
-            <div className="feature-icon">
-              ◈
-            </div>
-
-            <h3>Targeting Rules</h3>
-
-            <p>
-              Deliver features to specific users, groups,
-              or percentage-based audiences.
-            </p>
-
-          </div>
-
-          <div className="feature-card">
-
-            <div className="feature-icon">
-              ◉
-            </div>
-
-            <h3>Environment Control</h3>
-
-            <p>
-              Manage different feature configurations across
-              development, staging, and production.
-            </p>
-
-          </div>
-
-          <div className="feature-card">
-
-            <div className="feature-icon">
-              ⌁
-            </div>
-
-            <h3>Audit Logs</h3>
-
-            <p>
-              Track every important change with complete
-              actor, environment, and timestamp information.
-            </p>
-
-          </div>
-
-        </div>
-
       </section>
 
-      {/* =========================
-          ABOUT SECTION
-      ========================== */}
-      <section id="about" className="about-section">
-
-        <div className="about-content">
-
-          <span className="section-tag">
-            BUILT FOR MODERN RELEASES
-          </span>
-
-          <h2>
-            Release faster.
-            <br />
-            Stay in control.
-          </h2>
-
-          <p>
-            FeatureFlow provides a centralized platform for
-            managing application releases and feature
-            configurations. Make controlled changes without
-            continuously redeploying your application.
-          </p>
-
-          <div className="about-buttons">
-
-            <Link to="/register" className="about-btn">
-              Start Managing Features →
-            </Link>
-
-          </div>
-
-        </div>
-
-      </section>
-
-      {/* =========================
-          FOOTER
-      ========================== */}
-      <footer className="landing-footer">
-
-        <div className="brand">
-
-          <div className="brand-icon">
-            ⚡
-          </div>
-
-          <span>FeatureFlow</span>
-
-        </div>
-
-        <p>
-          © 2026 FeatureFlow. Feature Management & Release Control.
-        </p>
-
-      </footer>
-
-    </div>
-  );
+      <div className="landing-lower">
+        <section className="landing-features" aria-label="Features">
+          {features.map(([icon, title, description]) => <article key={title}>
+            <Icon name={icon} className="feature-icon" />
+            <h2>{title}</h2><p>{description}</p>
+          </article>)}
+        </section>
+      </div>
+    </main>
+    <footer className="landing-footer">
+      <Brand /><a href={signedIn ? "/flags" : "/login"}>{signedIn ? "Workspace" : "Sign in"}</a>
+    </footer>
+  </div>;
 }
-
-export default Landing;

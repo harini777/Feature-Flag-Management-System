@@ -20,8 +20,8 @@ test("filters the audit log to targeting rule deletions", async () => {
     </MemoryRouter>
   );
 
-  await screen.findByRole("option", { name: "TARGETING RULE DELETE" });
+  await screen.findByRole("option", { name: "Targeting rule deleted" });
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "TARGETING_RULE_DELETE" } });
-  expect(screen.getByRole("cell", { name: "TARGETING_RULE_DELETE" })).toBeInTheDocument();
-  expect(screen.queryByRole("cell", { name: "TARGETING_RULE_UPDATE" })).not.toBeInTheDocument();
+  expect(screen.getByRole("cell", { name: "Targeting rule deleted" })).toBeInTheDocument();
+  expect(screen.queryByRole("cell", { name: "Targeting rule updated" })).not.toBeInTheDocument();
 });

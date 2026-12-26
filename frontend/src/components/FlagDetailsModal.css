@@ -290,3 +290,26 @@
   }
 
 }
+
+.flag-details-modal {
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+}
+
+.flag-version-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.flag-version-list li {
+  padding: 10px 0;
+}
+
+.flag-rollback-confirmation {
+  margin-top: 12px;
+}
+
+.flag-rollback-confirmation button + button {
+  margin-left: 8px;
+}

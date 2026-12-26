@@ -1,6 +1,7 @@
+import FlagVersionHistory from "./FlagVersionHistory";
 import "./FlagDetailsModal.css";
 
-function FlagDetailsModal({ flag, environmentName, onClose }) {
+function FlagDetailsModal({ flag, environmentName, onClose, onRollback }) {
   // If no flag is selected, don't display the modal.
   if (!flag) {
     return null;
@@ -113,6 +114,8 @@ function FlagDetailsModal({ flag, environmentName, onClose }) {
           </div>
 
         </div>
+
+        <FlagVersionHistory flagId={flag.flag_id} onRollback={onRollback} />
 
         {/* Modal Footer */}
         <div className="modal-footer">

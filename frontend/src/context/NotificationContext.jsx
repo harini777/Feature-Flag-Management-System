@@ -1,14 +1,15 @@
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useRef, useState } from "react";
 import "./notification.css";
 
 const NotificationContext = createContext(null);
 
 export function NotificationProvider({ children }) {
+  const nextId = useRef(0);
   const [notifications, setNotifications] = useState([]);
   const [notificationHistory, setNotificationHistory] = useState([]);
 
   const addNotification = (notification, type = "info") => {
-    const id = Date.now();
+    const id = nextId.current++;
 
     // Support both:
     // addNotification("message", "success")
@@ -72,14 +73,14 @@ export function NotificationProvider({ children }) {
     >
       {children}
 
-      <div className="notification-container">
+      <div className="notification-container" aria-live="polite">
         {notifications.map((notification) => (
           <div
             key={notification.id}
             className={`notification-popup ${notification.type}`}
           >
             <div className="notification-icon">
-              🔔
+              <i className="fa-solid fa-bell" aria-hidden="true" />
             </div>
 
             <div className="notification-content">
@@ -95,6 +96,7 @@ export function NotificationProvider({ children }) {
             <button
               type="button"
               className="notification-close"
+              aria-label="Dismiss notification"
               onClick={() =>
                 removeNotification(notification.id)
               }

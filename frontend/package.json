@@ -3,6 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "dependencies": {
+    "@fontsource-variable/space-grotesk": "6.0.0",
+    "@fontsource/ibm-plex-mono": "6.0.0",
+    "@fontsource/ibm-plex-sans": "6.0.0",
+    "@fontsource/instrument-serif": "6.0.0",
     "@fortawesome/fontawesome-free": "^6.5.2",
     "@testing-library/jest-dom": "^6.4.8",
     "@testing-library/react": "^14.3.1",
@@ -38,5 +42,8 @@
       "last 1 firefox version",
       "last 1 safari version"
     ]
+  },
+  "devDependencies": {
+    "typescript": "4.9.5"
   }
 }

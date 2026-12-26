@@ -219,7 +219,7 @@ function Dashboard() {
           </div>
 
           <div>
-            <h2>FlagFlow</h2>
+            <h2>FeatureFlow</h2>
 
             <span>
               Feature Management

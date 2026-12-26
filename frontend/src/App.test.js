@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import api, { clearSession } from './api';
 import App from './App';
 
@@ -7,6 +7,45 @@ test('renders the landing page with FeatureFlow branding', () => {
   // The landing page renders "FeatureFlow" as the main brand name
   const brandElements = screen.getAllByText(/FeatureFlow/i);
   expect(brandElements.length).toBeGreaterThan(0);
+});
+
+test('follows the system initially and respects a saved theme override', () => {
+  const originalMatchMedia = window.matchMedia;
+  const listeners = new Set();
+  const media = {
+    matches: true,
+    addEventListener: (_, callback) => listeners.add(callback),
+    removeEventListener: (_, callback) => listeners.delete(callback),
+  };
+  window.matchMedia = () => media;
+  localStorage.removeItem('appearance');
+  try {
+    render(<App />);
+    expect(screen.getByLabelText('Theme')).toHaveValue('system');
+    expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
+
+    const setSystemTheme = (matches) => act(() => {
+      media.matches = matches;
+      listeners.forEach((callback) => callback());
+    });
+    setSystemTheme(false);
+    expect(document.documentElement).toHaveAttribute('data-theme', 'light');
+
+    fireEvent.change(screen.getByLabelText('Theme'), { target: { value: 'dark' } });
+    setSystemTheme(false);
+    expect(localStorage.getItem('appearance')).toBe('dark');
+    expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
+
+    fireEvent.click(screen.getAllByRole('link', { name: 'Sign in' })[0]);
+    expect(screen.getByLabelText('Theme')).toHaveValue('dark');
+    fireEvent.change(screen.getByLabelText('Theme'), { target: { value: 'system' } });
+    expect(document.documentElement).toHaveAttribute('data-theme', 'light');
+  } finally {
+    cleanup();
+    window.matchMedia = originalMatchMedia;
+    window.history.replaceState({}, '', '/');
+    localStorage.removeItem('appearance');
+  }
 });
 
 test('redirects signed-out visitors from admin pages to sign in', async () => {
@@ -48,6 +87,11 @@ test('signs in and sends the bearer token from the shared API client', async () 
     expect(headers['/auth/login']).toBeUndefined();
     expect(headers['/auth/me']).toBe('Bearer test-session-token');
     expect(headers['/notifications/preferences']).toBe('Bearer test-session-token');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
+    expect(headers['/auth/logout']).toBe('Bearer test-session-token');
+    expect(localStorage.getItem('token')).toBeNull();
   } finally {
     cleanup();
     api.defaults.adapter = adapter;
