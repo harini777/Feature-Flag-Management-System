@@ -15,9 +15,14 @@ import api from "../api";
 
 import "./evaluationAnalytics.css";
 
+function flagOptionKey(environment, flagKey) {
+  return JSON.stringify([environment, flagKey]);
+}
+
 function EvaluationAnalytics() {
   const [analytics, setAnalytics] = useState([]);
   const [flags, setFlags] = useState([]);
+  const [environments, setEnvironments] = useState([]);
   const [selectedFlag, setSelectedFlag] = useState("all");
 
   const [loading, setLoading] = useState(true);
@@ -35,13 +40,16 @@ function EvaluationAnalytics() {
         const [
           analyticsResponse,
           flagsResponse,
+          environmentsResponse,
         ] = await Promise.all([
           api.get("/evaluation-analytics"),
           api.get("/flags"),
+          api.get("/environments"),
         ]);
 
         setAnalytics(analyticsResponse.data);
         setFlags(flagsResponse.data);
+        setEnvironments(environmentsResponse.data);
       } catch (error) {
         console.error(
           "Evaluation analytics loading failed:",
@@ -59,32 +67,25 @@ function EvaluationAnalytics() {
     loadAnalytics();
   }, []);
 
-  // =====================================================
-  // REMOVE DUPLICATE FLAGS (by key)
-  // =====================================================
-
-  // Build unique flag keys from analytics data so the filter dropdown
-  // always shows flags that actually have evaluation records, even if
-  // the flags list from /flags doesn't align exactly.
-  const uniqueAnalyticsKeys = [
-    ...new Set(analytics.map((item) => item.flag_key).filter(Boolean)),
-  ];
-
-  // Also include flags from the /flags endpoint for a richer dropdown
-  const uniqueFlags = flags.filter(
-    (flag, index, self) =>
-      index === self.findIndex((item) => item.key === flag.key)
-  );
-
-  // =====================================================
-  // FILTER ANALYTICS
-  // =====================================================
+  const environmentNames = new Map(environments.map(({ id, name }) => [id, name]));
+  const flagOptions = new Map();
+  for (const flag of flags) {
+    const environment = environmentNames.get(flag.environment_id);
+    if (environment !== undefined) {
+      flagOptions.set(flagOptionKey(environment, flag.key), { environment, flagKey: flag.key });
+    }
+  }
+  for (const item of analytics) {
+    const environment = item.environment_name;
+    const flagKey = item.flag_key;
+    flagOptions.set(flagOptionKey(environment, flagKey), { environment, flagKey });
+  }
 
   const filteredAnalytics =
     selectedFlag === "all"
       ? analytics
       : analytics.filter(
-          (item) => item.flag_key === selectedFlag
+          (item) => flagOptionKey(item.environment_name, item.flag_key) === selectedFlag
         );
 
   // =====================================================
@@ -104,7 +105,7 @@ function EvaluationAnalytics() {
 
   const flagsWithEvaluations =
     new Set(
-      filteredAnalytics.map((item) => item.flag_key)
+      filteredAnalytics.map((item) => flagOptionKey(item.environment_name, item.flag_key))
     ).size;
 
   // =====================================================
@@ -125,9 +126,9 @@ function EvaluationAnalytics() {
       evaluations:
         Number(item.evaluation_count || 0),
 
-      flagId: item.flag_id,
+      environment: item.environment_name,
 
-      date: item.evaluation_date,
+      flagKey: item.flag_key,
     }));
 
   // =====================================================
@@ -331,23 +332,11 @@ function EvaluationAnalytics() {
                 All Flags
               </option>
 
-              {/* Flags from analytics records */}
-              {uniqueAnalyticsKeys.map((flagKey) => (
-                <option key={flagKey} value={flagKey}>
-                  {flagKey}
+              {[...flagOptions].map(([key, { environment, flagKey }]) => (
+                <option key={key} value={key}>
+                  {flagKey} ({environment})
                 </option>
               ))}
-
-              {/* Flags from /flags that may not yet have analytics */}
-              {uniqueFlags
-                .filter((flag) => !uniqueAnalyticsKeys.includes(flag.key))
-                .map((flag) => (
-                  <option key={flag.flag_id} value={flag.key}>
-                    {flag.key}
-                  </option>
-                ))}
-
-
             </select>
 
           </div>
@@ -420,9 +409,10 @@ function EvaluationAnalytics() {
                     value,
                     "Evaluations",
                   ]}
-                  labelFormatter={(label) =>
-                    `Hour: ${label}`
-                  }
+                  labelFormatter={(hour, payload) => {
+                    const item = payload[0]?.payload;
+                    return item ? `${item.flagKey} (${item.environment}) · ${hour}` : hour;
+                  }}
                 />
 
                 <Bar

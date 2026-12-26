@@ -10,6 +10,8 @@ from app.api import flag_routes
 from app.database.base import Base
 from app.database.session import get_db
 from app.main import app
+from app.models.flag import Flag
+from app.models.flag_version import FlagVersion
 from app.models.targeting_rule import TargetingRule
 from app.models.user_group_membership import UserGroupMembership
 from app.services import evaluation_engine
@@ -368,3 +370,140 @@ def test_environment_names_and_flag_keys_reject_blank_values_and_colons(api, nam
     assert client.put(f"/environments/{environment_id}", json=env_payload).status_code == 422
     assert client.post("/flags", json=flag_payload).status_code == 422
     assert client.put(f"/flags/{flag_id}", json={"key": name}).status_code == 422
+
+
+def test_versions_capture_flag_fields_and_rule_mutations(api):
+    client, _, _ = api
+    flag_id = create_flag(client, create_environment(client))
+    rule_id = create_rule(client, flag_id, "country", "India")
+    assert client.put(f"/flags/{flag_id}", json={"default_value": "blue"}).status_code == 200
+    assert client.put(f"/targeting-rules/{rule_id}", json={
+        "attribute": "country", "operator": "=", "value": "Japan",
+    }).status_code == 200
+    assert client.delete(f"/targeting-rules/{rule_id}").status_code == 200
+
+    versions = client.get(f"/flags/{flag_id}/versions").json()
+    assert [version["version"] for version in versions] == [5, 4, 3, 2, 1]
+    assert versions[0]["snapshot"]["targeting_rules"] == []
+    assert versions[1]["snapshot"]["targeting_rules"][0]["value"] == "Japan"
+    assert versions[2]["snapshot"]["targeting_rules"][0]["value"] == "India"
+    assert versions[2]["snapshot"]["enabled"] is True
+    assert versions[2]["snapshot"]["default_value"] == "blue"
+    assert versions[2]["old_value"] is None
+    assert versions[2]["new_value"] == "blue"
+    assert versions[-1]["snapshot"]["targeting_rules"] == []
+
+
+def test_legacy_versions_remain_readable_and_first_edit_records_a_baseline(api):
+    client, sessions, _ = api
+    environment_id = create_environment(client)
+    with sessions.begin() as db:
+        flag = Flag(environment_id=environment_id, key="dark_mode", type="string", default_value="old")
+        db.add(flag)
+        db.flush()
+        flag_id = flag.id
+        db.add(FlagVersion(
+            flag_id=flag_id, version=1, old_value="true", new_value="false", changed_by="system",
+        ))
+
+    assert client.post(f"/flags/{flag_id}/rollback/1").status_code == 409
+    assert client.put(f"/flags/{flag_id}", json={"default_value": "new"}).status_code == 200
+    versions = client.get(f"/flags/{flag_id}/versions").json()
+    assert [version["version"] for version in versions] == [3, 2, 1]
+    assert versions[-1]["old_value"] == "true"
+    assert versions[-1]["snapshot"] is None
+    assert versions[1]["snapshot"]["default_value"] == "old"
+    assert client.post(f"/flags/{flag_id}/rollback/2").json()["default_value"] == "old"
+
+
+def test_rollback_restores_flag_and_rules_audits_and_clears_cache(api):
+    client, _, cache = api
+    flag_id = create_flag(client, create_environment(client))
+    rule_id = create_rule(client, flag_id, "rollout_percentage", "100")
+    assert client.put(f"/flags/{flag_id}", json={"default_value": "original"}).status_code == 200
+    assert client.put(f"/flags/{flag_id}", json={
+        "key": "renamed", "enabled": False, "default_value": "changed", "description": "new",
+    }).status_code == 200
+    assert client.delete(f"/targeting-rules/{rule_id}").status_code == 200
+    create_rule(client, flag_id, "rollout_percentage", "0")
+    assert evaluate(client, {"user_id": "42"}, key="renamed")["enabled"] is False
+
+    response = client.post(f"/flags/{flag_id}/rollback/3")
+
+    assert response.status_code == 200
+    assert response.json()["key"] == "dark_mode"
+    assert response.json()["description"] is None
+    assert cache.get("production:renamed") is None
+    assert cache.get("production:dark_mode") is None
+    assert evaluate(client, {"user_id": "42"}, key="renamed")["success"] is False
+    result = evaluate(client, {"user_id": "42"})
+    assert result["enabled"] is True
+    assert result["value"] == "original"
+    assert client.get(f"/targeting-rules/{rule_id}").json()["value"] == "100"
+    versions = client.get(f"/flags/{flag_id}/versions").json()
+    assert versions[0]["version"] == 7
+    assert versions[0]["snapshot"]["targeting_rules"][0]["value"] == "100"
+    log = next(log for log in client.get("/audit-logs").json() if log["action"] == "ROLLBACK")
+    assert log["flag_id"] == flag_id
+    assert log["previous_state"]["key"] == "renamed"
+    assert log["new_state"]["key"] == "dark_mode"
+
+
+def test_rollback_conflict_does_not_change_flag_rules_or_history(api):
+    client, _, _ = api
+    environment_id = create_environment(client)
+    flag_id = create_flag(client, environment_id)
+    assert client.put(f"/flags/{flag_id}", json={"key": "renamed"}).status_code == 200
+    rule_id = create_rule(client, flag_id, "country", "India")
+    create_flag(client, environment_id)
+
+    assert client.post(f"/flags/{flag_id}/rollback/1").status_code == 409
+    assert client.post(f"/flags/{flag_id}/rollback/50").status_code == 404
+    assert client.get(f"/flags/{flag_id}").json()["key"] == "renamed"
+    assert client.get(f"/targeting-rules/{rule_id}").status_code == 200
+    assert len(client.get(f"/flags/{flag_id}/versions").json()) == 3
+    assert all(log["action"] != "ROLLBACK" for log in client.get("/audit-logs").json())
+
+
+def test_environment_changes_and_cascaded_flags_are_audited(api):
+    client, _, _ = api
+    environment_id = create_environment(client)
+    flag_id = create_flag(client, environment_id)
+    create_rule(client, flag_id, "country", "India")
+    assert client.put(f"/environments/{environment_id}", json={
+        "name": "renamed", "description": "changed",
+    }).status_code == 200
+    assert client.delete(f"/environments/{environment_id}").status_code == 200
+
+    logs = {log["action"]: log for log in client.get("/audit-logs").json()}
+    assert logs["ENVIRONMENT_CREATE"]["new_state"]["name"] == "production"
+    assert logs["ENVIRONMENT_UPDATE"]["previous_state"]["name"] == "production"
+    assert logs["ENVIRONMENT_UPDATE"]["new_state"]["name"] == "renamed"
+    assert logs["ENVIRONMENT_DELETE"]["previous_state"]["name"] == "renamed"
+    assert logs["DELETE"]["environment_id"] == environment_id
+    assert logs["DELETE"]["flag_id"] == flag_id
+    assert logs["DELETE"]["previous_state"]["targeting_rules"][0]["value"] == "India"
+
+
+def test_evaluation_analytics_are_scoped_to_environment(api):
+    from datetime import datetime, timezone
+
+    client, _, cache = api
+    production_id = create_environment(client)
+    staging_id = create_environment(client, "staging")
+    production_flag = create_flag(client, production_id)
+    staging_flag = create_flag(client, staging_id)
+    assert evaluate(client)["success"] is True
+    assert evaluate(client, environment="staging")["success"] is True
+    assert evaluate(client, environment="staging")["success"] is True
+    now = datetime.now(timezone.utc)
+    cache.set(f"eval_analytics:dark_mode:{now.date()}:{now.hour}", "50")
+
+    records = client.get("/evaluation-analytics").json()
+    assert len(records) == 2
+    assert {record["environment_name"]: (
+        record["environment_id"], record["flag_id"], record["evaluation_count"],
+    ) for record in records} == {
+        "production": (production_id, production_flag, 1),
+        "staging": (staging_id, staging_flag, 2),
+    }

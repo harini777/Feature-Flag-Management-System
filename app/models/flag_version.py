@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, JSON
 from sqlalchemy.sql import func
 
 from app.database.base import Base
@@ -23,6 +23,10 @@ class FlagVersion(Base):
     old_value = Column(String(100))
 
     new_value = Column(String(100))
+
+    previous_snapshot = Column(JSON)
+
+    snapshot = Column(JSON)
 
     changed_by = Column(
         String(100),

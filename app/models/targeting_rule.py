@@ -13,6 +13,7 @@ class TargetingRule(Base):
             postgresql_where=text("attribute = 'rollout_percentage'"),
             sqlite_where=text("attribute = 'rollout_percentage'"),
         ),
+        {"sqlite_autoincrement": True},
     )
 
     id = Column(Integer, primary_key=True, index=True)

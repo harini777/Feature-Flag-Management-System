@@ -214,6 +214,15 @@ function AuditLogs() {
               <option value="TARGETING_RULE_UPDATE">
                 TARGETING RULE UPDATE
               </option>
+
+              <option value="TARGETING_RULE_DELETE">
+                TARGETING RULE DELETE
+              </option>
+
+              <option value="ROLLBACK">ROLLBACK</option>
+              <option value="ENVIRONMENT_CREATE">ENVIRONMENT CREATE</option>
+              <option value="ENVIRONMENT_UPDATE">ENVIRONMENT UPDATE</option>
+              <option value="ENVIRONMENT_DELETE">ENVIRONMENT DELETE</option>
             </select>
 
           </div>
@@ -341,7 +350,7 @@ function AuditLogs() {
                     {/* Flag ID */}
                     <td>
                       <span className="id-badge">
-                        #{log.flag_id}
+                        {log.flag_id == null ? "–" : `#${log.flag_id}`}
                       </span>
                     </td>
 
