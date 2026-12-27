@@ -1,1 +1,2 @@
-frontend/**/*.css linguist-detectable=false
+# Show the backend language breakdown on GitHub.
+frontend/** linguist-detectable=false
