@@ -9,6 +9,35 @@ test('renders the landing page with FeatureFlow branding', () => {
   expect(brandElements.length).toBeGreaterThan(0);
 });
 
+test('the homepage demo defaults to Pro and restores the selected plan on reload', () => {
+  const key = 'featureflow.samplePlan';
+  localStorage.removeItem(key);
+  const radio = (plan) => screen.getByRole('radio', { name: plan });
+  const expectPlan = (plan, other, result) => {
+    expect(radio(plan)).toBeChecked();
+    expect(radio(other)).not.toBeChecked();
+    expect(radio(plan).closest('tr')).toHaveClass('is-selected');
+    expect(radio(other).closest('tr')).not.toHaveClass('is-selected');
+    expect(screen.getByRole('status')).toHaveTextContent(result);
+  };
+  try {
+    render(<App />);
+    expectPlan('Pro', 'Basic', 'Pro · Flag on');
+    fireEvent.click(radio('Basic'));
+    expectPlan('Basic', 'Pro', 'Basic · Flag off');
+    cleanup();
+    render(<App />);
+    expectPlan('Basic', 'Pro', 'Basic · Flag off');
+    fireEvent.click(radio('Pro'));
+    expectPlan('Pro', 'Basic', 'Pro · Flag on');
+    cleanup();
+    render(<App />);
+    expectPlan('Pro', 'Basic', 'Pro · Flag on');
+  } finally {
+    localStorage.removeItem(key);
+  }
+});
+
 test('follows the system initially and respects a saved theme override', () => {
   const originalMatchMedia = window.matchMedia;
   const listeners = new Set();

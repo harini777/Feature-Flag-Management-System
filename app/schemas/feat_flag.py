@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, field_validator
 
 from app.schemas.common import CacheKeyPart
@@ -6,7 +8,7 @@ from app.schemas.common import CacheKeyPart
 class FlagCreate(BaseModel):
     environment_id: int
     key: CacheKeyPart
-    type: str
+    type: Literal["boolean"]
     default_value: str | None = None
     enabled: bool = False
     description: str | None = None
@@ -15,7 +17,7 @@ class FlagCreate(BaseModel):
 
 class FlagUpdate(BaseModel):
     key: CacheKeyPart | None = None
-    type: str | None = None
+    type: Literal["boolean"] | None = None
     default_value: str | None = None
     enabled: bool | None = None
     description: str | None = None

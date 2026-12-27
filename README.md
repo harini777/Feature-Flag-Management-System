@@ -15,6 +15,7 @@
 
 - [Overview](#-overview)
 - [Key Features](#-key-features)
+- [Screenshots](#screenshots)
 - [System Architecture](#-system-architecture)
 - [Tech Stack](#-tech-stack)
 - [Project Structure](#-project-structure)
@@ -47,14 +48,34 @@ Releasing code directly to 100% of users introduces high blast-radius risks. **F
 
 | Feature | Description |
 |---|---|
-| **Boolean & Percentage Flags** | Toggle features on/off instantly or ramp up percentage rollouts dynamically. |
+| **Boolean Flags & Percentage Rollouts** | Toggle features on/off instantly or ramp up percentage rollouts dynamically. |
 | **Advanced Targeting Engine** | Evaluate rules based on `user_id`, `group_name`, and custom attributes (`country`, `subscription_tier`, `role`, etc.). |
 | **Comprehensive Operator Library** | Supports `=`, `!=`, `contains`, `starts_with`, `ends_with`, `in`, and `not_in`. |
 | **Multi-Environment Support** | Isolated flags, rules, and states across `Development`, `Staging`, and `Production`. |
 | **Flag Configuration Cache** | Cache flag configuration by environment and flag key, with invalidation on flag and rule changes. |
 | **Real-Time Evaluation Analytics** | Track hourly evaluation counts per flag and environment with Recharts visualizations. |
 | **Audit Logs & Version History** | Audit flag, rule, and environment changes and roll back flags to recorded snapshots. |
-| **Modern React Dashboard** | Responsive UI with dark-accent aesthetics, live filtering, and modal builders. |
+| **React Dashboard** | Responsive workspace with system, light, and dark themes, flag filters, and editors. |
+
+## Screenshots
+
+### Landing page
+
+Select Basic or Pro in the sample flag demo to see how a plan-based rule changes access.
+
+![Landing page with Pro selected and the sample priority support flag on](docs/screenshots/landing.png)
+
+### Flag workspace
+
+Filter flags by status and see which ones have targeting rules or percentage rollouts.
+
+![Staging flag list with status filters and a 25% rollout](docs/screenshots/flags.png)
+
+### Flag details
+
+Use **Who sees this?** to check a sample user against a flag's targeting rules.
+
+![Priority support flag showing a Pro plan rule and a matching evaluation](docs/screenshots/flag-detail.png)
 
 ---
 
@@ -106,46 +127,38 @@ flowchart TD
 - **Routing**: React Router v6
 - **Data Visualization**: [Recharts](https://recharts.org/)
 - **Styling**: Vanilla CSS (Responsive Design System)
-- **Icons**: [Lucide React](https://lucide.dev/)
+- **Icons**: [Font Awesome](https://fontawesome.com/)
 
 ---
 
 ## 📂 Project Structure
 
-```bash
+```text
 Feature-Flag-Management-System/
+├── alembic/versions/             # PostgreSQL migrations
 ├── app/
-│   ├── api/
-│   │   └── flag_routes.py          # FastAPI route handlers (CRUD, eval, analytics)
-│   ├── cache/
-│   │   └── redis_client.py         # Redis connection pool & helpers
-│   ├── database/
-│   │   ├── config.py               # Database URL resolution with dotenv
-│   │   ├── session.py              # SQLAlchemy engine & session factory
-│   │   └── base.py                 # Declarative Base
-│   ├── models/                     # SQLAlchemy ORM models
-│   │   ├── flag.py                 # Feature flag model
-│   │   ├── flag_version.py         # Version history tracking
-│   │   ├── targeting_rule.py       # Segment & rollout rules
-│   │   ├── environment.py          # Dev / Staging / Production
-│   │   ├── audit_log.py            # Audit records
-│   │   └── user.py                # Accounts and notification preferences
-│   ├── schemas/                    # Pydantic request/response schemas
-│   └── services/
-│       ├── evaluation_engine.py    # Rule matching, hashing & cache logic
-│       └── rollout_service.py      # Rollout hashing helpers
+│   ├── api/                      # Authentication, admin, and evaluation routes
+│   ├── cache/                    # Redis connection
+│   ├── database/                 # SQLAlchemy setup and environment config
+│   ├── models/                   # Flags, rules, versions, accounts, and audit records
+│   ├── schemas/                  # Pydantic request validation
+│   ├── services/                 # Evaluation, rollout bucketing, and authentication
+│   └── main.py                   # FastAPI application
 ├── frontend/
-│   ├── public/                     # Static assets & HTML template
-│   └── src/
-│       ├── components/             # Reusable UI modals & rule builders
-│       ├── context/                # Global React contexts (Notifications)
-│       └── pages/                  # Dashboard, Flags, Targeting, Analytics, Logs
-├── tests/
-│   └── test_engine.py              # Pytest unit tests for evaluation engine
-├── alembic/                        # Database migration scripts
-├── .env.example                    # Environment variable template
-├── requirements.txt                # Python dependencies
-└── pytest.ini                      # Pytest configuration
+│   ├── public/                   # HTML template
+│   ├── src/
+│   │   ├── components/           # Shared controls, editors, tester, and version history
+│   │   ├── context/              # Theme, notifications, and workspace data
+│   │   ├── pages/                # Landing, access, flags, environments, targeting, analytics, audit, and settings
+│   │   └── api.js                # Axios client and bearer-token handling
+│   └── .env.example              # Public frontend configuration template
+├── docs/
+│   ├── database_schema.md
+│   └── screenshots/             # Landing page, flag list, and flag details
+├── scripts/benchmark_evaluation.py
+├── tests/                        # API and evaluation engine tests
+├── .env.example                  # Backend configuration template
+└── requirements.txt              # Python dependencies
 ```
 
 ---
@@ -332,6 +345,8 @@ The public landing page includes an interactive demo with sample data. FeatureFl
 3. If no targeting rule matches and a percentage rule exists, the evaluator places the user in a deterministic bucket from 0 to 99. The flag is on when the bucket is below the percentage. Requests without a user ID evaluate to off at this step.
 4. If targeting rules exist and none applies, the flag is off. An enabled flag with no rules evaluates to on.
 
+The API accepts only the `boolean` flag type. The `enabled` field reports the evaluation decision and `value` returns the configured `default_value` as a string or `null`. Percentage rollouts are targeting rules. The Boolean migration updates legacy types on flags and in version snapshots while preserving their rules and values.
+
 Targeting operators include `=`, `==`, `equals`, `!=`, `not_equals`, `contains`, `starts_with`, `ends_with`, `in`, and `not_in`. A flag can have one percentage rule with an integer value from 0 to 100.
 
 Flag keys are unique within an environment. Environment names are unique. Both must be nonblank and cannot contain colons.
@@ -352,6 +367,22 @@ cd frontend
 CI=true npm test -- --watchAll=false
 npm run build
 ```
+
+---
+
+## Evaluation benchmark
+
+With the backend running and a test flag configured, run:
+
+```bash
+python scripts/benchmark_evaluation.py --environment staging --flag new_checkout_flow --samples 200
+```
+
+The script reads `EVALUATION_API_KEY` from the shell or backend `.env`. It reports p50 and p95 end-to-end latency in milliseconds after 20 warm-up requests by default. It calls `/evaluate`, so benchmark traffic contributes to analytics.
+
+## Known limits
+
+FeatureFlow has no user roles. Every registered account can administer the shared workspace.
 
 ---
 

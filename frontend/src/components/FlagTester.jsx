@@ -2,14 +2,11 @@ import { useRef, useState } from "react";
 import api, { apiErrorMessage } from "../api";
 import { Button, ErrorMessage, Field, Icon, Input } from "./ConsoleUI";
 
-const demoInitial = [{ id: 0, key: "plan", value: "pro" }];
-const demoResult = { enabled: true, message: "Matched attribute rule (plan = pro)" };
-
-export default function FlagTester({ flag, environment, demo = false }) {
-  const [userId, setUserId] = useState(demo ? "customer-42" : "");
+export default function FlagTester({ flag, environment }) {
+  const [userId, setUserId] = useState("");
   const [groups, setGroups] = useState("");
-  const [attributes, setAttributes] = useState(demo ? demoInitial : []);
-  const [result, setResult] = useState(demo ? demoResult : null);
+  const [attributes, setAttributes] = useState([]);
+  const [result, setResult] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const nextId = useRef(1);
@@ -25,10 +22,6 @@ export default function FlagTester({ flag, environment, demo = false }) {
       .map(({ key, value }) => [key.trim(), value]));
     if (userId.trim()) context.user_id = userId.trim();
     if (groups.trim()) context.groups = groups.split(",").map((group) => group.trim()).filter(Boolean);
-    if (demo) {
-      setResult(context.plan === "pro" ? demoResult : { enabled: false, message: "No targeting rule matched." });
-      return;
-    }
     setBusy(true);
     setResult(null);
     try {
@@ -48,27 +41,26 @@ export default function FlagTester({ flag, environment, demo = false }) {
     setAttributes((items) => items.map((item) => item.id === id ? { ...item, [field]: value } : item));
   }
 
-  return <section className={`tester ${demo ? "tester--demo" : ""}`}>
+  return <section className="tester">
     <div className="panel-heading tester-heading">
       <div><h2>Who sees this?</h2>
-        <p>{demo ? "Sample data · Pro accounts see this flag." : "Check a sample user. Tests leave analytics unchanged."}</p>
+        <p>Check a sample user. Tests leave analytics unchanged.</p>
       </div>
-      {demo && <code className="flag-key">priority_support</code>}
     </div>
     <div className="tester-body">
       <form className="tester-form form-stack" onSubmit={test}>
         <Field label="User ID"><Input value={userId} onChange={(event) => setUserId(event.target.value)} placeholder="customer-42" /></Field>
-        {!demo && <Field label="Groups"><Input value={groups} onChange={(event) => setGroups(event.target.value)} placeholder="beta, vip" /></Field>}
+        <Field label="Groups"><Input value={groups} onChange={(event) => setGroups(event.target.value)} placeholder="beta, vip" /></Field>
         {attributes.map((item, index) => <div className="attribute-fields" key={item.id}>
           <Field label="Attribute"><Input required aria-label={`Attribute ${index + 1} name`} value={item.key}
             onChange={(event) => updateAttribute(item.id, "key", event.target.value)} placeholder="country" /></Field>
           <Field label="Value"><Input aria-label={`Attribute ${index + 1} value`} value={item.value}
             onChange={(event) => updateAttribute(item.id, "value", event.target.value)} placeholder="India" /></Field>
-          {!demo && <Button className="attribute-remove" variant="quiet" icon="xmark" aria-label={`Remove attribute ${index + 1}`}
-            onClick={() => setAttributes((items) => items.filter(({ id }) => item.id !== id))} />}
+          <Button className="attribute-remove" variant="quiet" icon="xmark" aria-label={`Remove attribute ${index + 1}`}
+            onClick={() => setAttributes((items) => items.filter(({ id }) => item.id !== id))} />
         </div>)}
-        {!demo && <Button className="add-attribute" variant="quiet" icon="plus"
-          onClick={() => { const id = nextId.current++; setAttributes((items) => [...items, { id, key: "", value: "" }]); }}>Add attribute</Button>}
+        <Button className="add-attribute" variant="quiet" icon="plus"
+          onClick={() => { const id = nextId.current++; setAttributes((items) => [...items, { id, key: "", value: "" }]); }}>Add attribute</Button>
         <ErrorMessage>{error}</ErrorMessage>
         <Button type="submit" icon="play" variant="primary" disabled={busy}>{busy ? "Evaluating…" : "Run test"}</Button>
       </form>

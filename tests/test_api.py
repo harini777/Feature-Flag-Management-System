@@ -399,7 +399,7 @@ def test_legacy_versions_remain_readable_and_first_edit_records_a_baseline(api):
     client, sessions, _ = api
     environment_id = create_environment(client)
     with sessions.begin() as db:
-        flag = Flag(environment_id=environment_id, key="dark_mode", type="string", default_value="old")
+        flag = Flag(environment_id=environment_id, key="dark_mode", type="boolean", default_value="old")
         db.add(flag)
         db.flush()
         flag_id = flag.id
@@ -738,3 +738,15 @@ def test_sample_evaluation_requires_jwt_and_skips_analytics(api):
     assert client.get("/evaluation-analytics").json() == []
     assert result.json() == evaluate(client, {"country": "India"})
     assert client.get("/evaluation-analytics").json()[0]["evaluation_count"] == 1
+
+
+@pytest.mark.parametrize("flag_type", ["percentage", "string", "Boolean"])
+def test_flags_reject_non_boolean_types(api, flag_type):
+    client, _, _ = api
+    environment_id = create_environment(client)
+    assert client.post("/flags", json={
+        "environment_id": environment_id, "key": "other", "type": flag_type,
+    }).status_code == 422
+    flag_id = create_flag(client, environment_id)
+    assert client.put(f"/flags/{flag_id}", json={"type": flag_type}).status_code == 422
+    assert client.get(f"/flags/{flag_id}").json()["type"] == "boolean"

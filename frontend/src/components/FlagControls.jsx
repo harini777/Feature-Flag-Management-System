@@ -54,7 +54,7 @@ export function FlagEditor({ flag, environment, onClose, onSaved }) {
     const key = values.get("key").trim();
     if (!await confirmProduction(environment.name, `${flag ? "Update" : "Create"} flag ${key}?`)) return false;
     const payload = {
-      key, type: values.get("type"), enabled: values.has("enabled"),
+      key, type: "boolean", enabled: values.has("enabled"),
       default_value: values.get("default_value") || null,
       owner_team: values.get("owner_team").trim() || null,
       description: values.get("description").trim() || null,
@@ -67,13 +67,7 @@ export function FlagEditor({ flag, environment, onClose, onSaved }) {
     onClose={onClose} onSave={save} submitLabel={flag ? "Save changes" : "Create flag"}>
     <Field label="Flag key"><Input name="key" className="flag-key" required maxLength={100}
       pattern="[^:]+" defaultValue={flag?.key} placeholder="new_checkout" /></Field>
-    <div className="form-grid">
-      <Field label="Type"><Select name="type" defaultValue={flag?.type || "boolean"}>
-        <option value="boolean">Boolean</option><option value="percentage">Percentage</option>
-        {flag && !["boolean", "percentage"].includes(flag.type) && <option value={flag.type}>{flag.type}</option>}
-      </Select></Field>
-      <Field label="Default value"><Input name="default_value" maxLength={255} defaultValue={flag ? flag.default_value ?? "" : "false"} /></Field>
-    </div>
+    <Field label="Default value"><Input name="default_value" maxLength={255} defaultValue={flag ? flag.default_value ?? "" : "false"} /></Field>
     <Field label="Owner team"><Input name="owner_team" maxLength={100} defaultValue={flag?.owner_team ?? ""} /></Field>
     <Field label="Description"><TextArea name="description" defaultValue={flag?.description || ""} /></Field>
     <label className="check-field"><input type="checkbox" name="enabled" defaultChecked={flag?.enabled ?? false} /> Flag enabled</label>

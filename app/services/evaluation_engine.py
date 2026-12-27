@@ -106,7 +106,6 @@ def _load_flag_snapshot(db: Session, flag_key: str, environment_name: str) -> di
         "success": True,
         "environment": environment.name,
         "flag": flag.key,
-        "type": flag.type,
         "enabled": bool(flag.enabled),
         "value": flag.default_value,
         "rules": [
@@ -220,7 +219,7 @@ def evaluate_flag(
         "message": message,
         "environment": snapshot["environment"],
         "flag": snapshot["flag"],
-        "type": snapshot["type"],
+        "type": "boolean",
         "enabled": enabled,
         "value": snapshot["value"],
         "user_context": user_context,
