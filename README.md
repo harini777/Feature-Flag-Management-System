@@ -1,11 +1,11 @@
 # 🚩 FeatureFlow — Feature Flag Management & Release Control System
 
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.139.2-009688.svg?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
-[![React](https://img.shields.io/badge/React-18-61DAFB.svg?style=flat&logo=react&logoColor=black)](https://reactjs.org)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1.svg?style=flat&logo=postgresql&logoColor=white)](https://www.postgresql.org)
-[![Redis](https://img.shields.io/badge/Redis-Cache-DC382D.svg?style=flat&logo=redis&logoColor=white)](https://redis.io)
-[![Pytest](https://img.shields.io/badge/Pytest-9.1-0A9EDC.svg?style=flat&logo=pytest&logoColor=white)](https://pytest.org)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![FastAPI: 0.139.2](docs/badges/fastapi.svg)](https://fastapi.tiangolo.com)
+[![React: 18](docs/badges/react.svg)](https://react.dev)
+[![PostgreSQL: 16](docs/badges/postgresql.svg)](https://www.postgresql.org)
+[![Redis: Cache](docs/badges/redis.svg)](https://redis.io)
+[![pytest: 9.1](docs/badges/pytest.svg)](https://pytest.org)
+[![License: MIT](docs/badges/license.svg)](LICENSE)
 
 > A feature flag workspace for rolling out features gradually, testing targeting rules, and rolling back changes without redeploying.
 
@@ -153,6 +153,7 @@ Feature-Flag-Management-System/
 │   │   └── api.js                # Axios client and bearer-token handling
 │   └── .env.example              # Public frontend configuration template
 ├── docs/
+│   ├── badges/                  # README badges
 │   ├── database_schema.md
 │   └── screenshots/             # Landing page, flag list, and flag details
 ├── scripts/benchmark_evaluation.py
